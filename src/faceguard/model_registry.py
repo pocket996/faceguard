@@ -2,9 +2,14 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
-MODEL_DIRECTORY = Path(os.environ.get('FACEGUARD_MODEL_DIR', Path(__file__).resolve().parents[2] / 'weights/runtime'))
+if getattr(sys, 'frozen', False):
+    # A portable copy must use the resources shipped alongside its own executable.
+    MODEL_DIRECTORY = Path(sys.executable).resolve().parent / 'weights/runtime'
+else:
+    MODEL_DIRECTORY = Path(os.environ.get('FACEGUARD_MODEL_DIR', Path(__file__).resolve().parents[2] / 'weights/runtime'))
 
 
 def generation_profiles():

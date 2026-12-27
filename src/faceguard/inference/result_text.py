@@ -2,6 +2,36 @@
 NAMES = {'generation': 'AI整脸生成', 'manipulation': '人脸篡改'}
 
 
+def _quality_lines(*, tasks=None, observations=None):
+    """Describe source limitations once per face or sampled frame."""
+    lines = []
+    if observations is not None:
+        affected = {}
+        for row in observations:
+            issues = [issue for face in row.get('faces', [])
+                      for issue in face.get('quality', {}).get('issues', [])]
+            if issues:
+                seconds = row.get('seconds')
+                frame = row['frame_index']
+                label = f'{seconds:.2f} 秒' if seconds is not None else f'帧 {frame}'
+                affected[frame] = (label, dict.fromkeys(issues))
+        if affected:
+            lines.append(f'  有 {len(affected)} 个采样帧出现画质提示，以下列出最早的 {min(3, len(affected))} 帧。')
+            for frame in sorted(affected)[:3]:
+                label, issues = affected[frame]
+                lines.extend(f'  {label} · {issue}' for issue in issues)
+    else:
+        seen = set()
+        for item in tasks.values():
+            for face in item.get('face_results', []):
+                for issue in face.get('quality', {}).get('issues', []):
+                    key = (face['face_id'], issue)
+                    if key not in seen:
+                        seen.add(key)
+                        lines.append(f"  人脸 #{face['face_id']} · {issue}")
+    return ['画质提示只描述输入条件，不参与真伪判断。', *lines] if lines else []
+
+
 def result_lines(result):
     lines = []
     if result.get('sampling') == 'adaptive_review':
@@ -21,7 +51,7 @@ def result_lines(result):
             lines.append('采样中没有触发片段提示；采样间隙仍可能漏检。')
         if baseline['score'] is not None:
             lines.append(f"原16帧平均分（供对照）：{baseline['score'] * 100:.1f}/100")
-        return lines
+        return lines + _quality_lines(observations=result.get('observations', []))
     tasks = result.get('results', {('generation' if result.get('task') == 'whole_face_generation' else 'manipulation'): result})
     for task, item in tasks.items():
         lines.append(NAMES.get(task, task))
@@ -45,4 +75,4 @@ def result_lines(result):
             lines.append('  未检出不代表真实；陌生生成工具仍可能漏检。')
     for task, error in result.get('errors', {}).items():
         lines.append(f"{NAMES.get(task, task)}：未完成，{error}")
-    return lines
+    return lines + _quality_lines(tasks=tasks)

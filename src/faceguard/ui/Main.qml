@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
-import QtMultimedia
 
 Window {
     id: window
@@ -14,30 +13,101 @@ Window {
     color: "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint
     property color ink: "#355349"
-    property color muted: "#7c8778"
+    property color muted: "#566e61"
     property color gold: "#b59b65"
     property bool pet: controller.petMode
     property bool reduced: controller.reducedMotion
     property string activePage: "workspace"
-    readonly property bool mediaImageReady: photo.status === Image.Ready
-    readonly property bool videoIsPlaying: player.playbackState === MediaPlayer.PlayingState
-    readonly property int videoPosition: player.position
-    property string stageText: controller.busy ? "正在辨析，请稍候" : controller.hasResult ? "辨析已毕，请查阅结果" : controller.fileName ? "文件已就绪，静候辨析" : "以静听万象，以慧辨真伪"
+    property string caseOrigin: "workspace"
+    property string reportOrigin: "results"
+    readonly property bool working: controller.review.busy || controller.report.busy || controller.localData.busy
+    function visitCases(noteId) {
+        if (working || controller.busy || activePage === "cases") return
+        caseOrigin = activePage
+        showPage("cases")
+        casePage.reveal(noteId)
+    }
+    function visitReport() {
+        if (!working && controller.report.prepare()) {
+            reportOrigin = activePage
+            reportPage.restart(activePage === "results" ? controller.selectedDetailIndex : -1)
+            showPage("report")
+        }
+    }
+    function leaveEditor(action) {
+        if (activePage === "cases") casePage.proceed(action)
+        else action()
+    }
+    onVisibilityChanged: {
+        if (window.visibility === Window.Minimized || window.visibility === Window.Hidden) {
+            if (livePreview.visible) livePreview.close()
+            if (workbench.visible) workbench.pause()
+        }
+    }
+    readonly property bool mediaImageReady: workbench.mediaImageReady
+    readonly property bool videoIsPlaying: workbench.videoIsPlaying
+    readonly property int videoPosition: workbench.videoPosition
 
     function showPage(page) {
-        player.pause()
+        if ((page === "results" || page === "review" || page === "report") && (controller.busy || !controller.hasResult)) return
+        if (controller.report.busy && page !== "report") return
+        if (controller.review.busy && page !== "review") return
+        workbench.pause()
         activePage = page
         if (page === "results") controller.ensureDetail()
     }
-    Shortcut { sequence: "Ctrl+O"; onActivated: controller.chooseFile("image") }
-    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: controller.chooseFile("video") }
-    Shortcut { sequence: "Ctrl+H"; enabled: !window.pet; onActivated: window.showPage("history") }
-    Shortcut { sequence: "Ctrl+R"; enabled: !window.pet; onActivated: window.showPage("results") }
-    Shortcut { sequence: "F1"; enabled: !window.pet; onActivated: guideDialog.open() }
+    readonly property bool navigationEnabled: !pet && !working && !casePage.blindActive && !Overlay.overlay.visible
+    function openSettings(tab) {
+        leaveEditor(() => { workbench.pause(); settingsDialog.present(tab) })
+    }
+    function openGuide() {
+        workbench.pause()
+        guideDialog.open()
+    }
+    function searchRecords() {
+        if (activePage === "cases") casePage.focusSearch()
+        else {
+            if (activePage !== "history") showPage("history")
+            historyPage.focusSearch()
+        }
+    }
+    Shortcut { sequence: "Ctrl+O"; enabled: !controller.busy && (window.navigationEnabled || window.pet); onActivated: window.leaveEditor(() => controller.chooseFile("image")) }
+    Shortcut { sequence: "Ctrl+Shift+O"; enabled: !controller.busy && (window.navigationEnabled || window.pet); onActivated: window.leaveEditor(() => controller.chooseFile("video")) }
+    Shortcut { sequence: "Ctrl+H"; enabled: window.navigationEnabled; onActivated: window.leaveEditor(() => window.showPage("history")) }
+    Shortcut { sequence: "Ctrl+R"; enabled: window.navigationEnabled && controller.hasResult && !controller.busy; onActivated: window.leaveEditor(() => window.showPage("results")) }
+    Shortcut { sequence: "Ctrl+K"; enabled: window.navigationEnabled && !controller.busy; onActivated: window.visitCases("") }
+    Shortcut { sequence: "Ctrl+F"; enabled: window.navigationEnabled; onActivated: window.searchRecords() }
+    Shortcut { sequence: "Ctrl+,"; enabled: window.navigationEnabled; onActivated: window.openSettings(0) }
+    Shortcut { sequence: "F1"; enabled: window.navigationEnabled; onActivated: window.openGuide() }
+    Shortcut {
+        sequence: "Ctrl+B"
+        enabled: window.navigationEnabled && window.activePage === "workspace" && (!controller.busy || controller.taskQueue.running)
+        onActivated: { workbench.pause(); queueDialog.open() }
+    }
+    Connections {
+        target: controller.localData
+        function onWorkspaceReset() {
+            window.showPage("workspace")
+            window.caseOrigin = "workspace"
+            window.reportOrigin = "results"
+            historyPage.resetFilters()
+            casePage.resetFilters()
+            reportPage.restart()
+            resultsPage.fitImage()
+            resultsPage.viewMode = 0
+            resultsPage.markerMode = 1
+        }
+    }
     Connections {
         target: controller
+        function onReviewChanged() {
+            if (!controller.hasResult && ["review","report","results"].indexOf(window.activePage) >= 0)
+                window.showPage("workspace")
+        }
         function onMediaOpened() {
+            if (livePreview.visible) livePreview.close()
             resultsPage.zoom = 1
+            resultsPage.markerMode = 1
             window.showPage("workspace")
         }
     }
@@ -80,146 +150,103 @@ Window {
             }
         }
         Row { anchors.right: parent.right; anchors.rightMargin: 20; anchors.verticalCenter: parent.verticalCenter; spacing: 6
-            Text { text: "◉  本机处理"; font.pixelSize: 12; color: window.muted; anchors.verticalCenter: parent.verticalCenter; rightPadding: 16 }
-            AppButton { objectName: "guideEntry"; text: "使用说明"; quiet: true; implicitWidth: 80; onClicked: guideDialog.open() }
-            AppButton { objectName: "historyEntry"; text: "历史"; primary: window.activePage === "history"; quiet: window.activePage !== "history"; implicitWidth: 58; onClicked: window.showPage("history") }
-            AppButton { objectName: "settingsEntry"; text: "设置"; quiet: true; implicitWidth: 58; onClicked: settingsDialog.open() }
-            AppButton { text: "收为桌宠 ↘"; quiet: true; implicitWidth: 110; enabled: !controller.petTransitioning; onClicked: controller.togglePet() }
+            Rectangle { width: 7; height: 7; radius: 4; color: controller.localData.temporary ? "#ad6826" : "#53816c"; anchors.verticalCenter: parent.verticalCenter }
+            Text {
+                objectName: "storageIndicator"; text: controller.localData.temporary ? "临时模式" : "仅在本机处理"
+                font.pixelSize: 12; color: controller.localData.temporary ? "#86521c" : window.muted
+                font.bold: controller.localData.temporary; anchors.verticalCenter: parent.verticalCenter; rightPadding: 16
+            }
+            AppButton { objectName: "guideEntry"; text: "使用说明"; quiet: true; implicitWidth: 80; onClicked: window.openGuide() }
+            AppButton { objectName: "casesEntry"; text: "案例库"; enabled: !controller.busy && !window.working; primary: window.activePage === "cases"; quiet: !primary; implicitWidth: 68; onClicked: window.visitCases("") }
+            AppButton { objectName: "historyEntry"; text: "历史"; enabled: !window.working; primary: window.activePage === "history"; quiet: !primary; implicitWidth: 58; onClicked: window.leaveEditor(() => window.showPage("history")) }
+            AppButton { objectName: "settingsEntry"; text: "设置"; enabled: !window.working; quiet: true; implicitWidth: 58; onClicked: window.openSettings(0) }
+            AppButton { text: "收为桌宠 ↘"; quiet: true; implicitWidth: 110; enabled: !controller.petTransitioning && !window.working; onClicked: window.leaveEditor(() => controller.togglePet()) }
             AppButton { text: "—"; quiet: true; implicitWidth: 36; onClicked: window.showMinimized(); Accessible.name: "最小化" }
-            AppButton { text: "×"; quiet: true; implicitWidth: 36; onClicked: Qt.quit(); Accessible.name: "退出应用" }
+            AppButton { text: "×"; quiet: true; implicitWidth: 36; onClicked: window.leaveEditor(() => Qt.quit()); Accessible.name: "退出应用" }
         }
     }
 
-    Item {
+    Workbench {
         id: workbench
         visible: !window.pet && window.activePage === "workspace"
         anchors.fill: parent
-        Text { x: 36; y: 104; text: "万象有声，真伪有迹。"; font.family: "SimSun"; font.pixelSize: 25; font.letterSpacing: 2; color: window.ink }
-        Text { x: 37; y: 144; text: "选择一份媒体，让辨析从这里开始。"; font.family: "Microsoft YaHei UI"; font.pixelSize: 12; color: window.muted }
-        Rectangle { x: parent.width - 217; y: 119; width: 180; height: 30; radius: 15; color: "#e6eade"
-            Text { anchors.centerIn: parent; text: "正式项目  /  本机双项检测"; color: window.ink; font.pixelSize: 11 }
+        onPreviewRequested: previewDialog.open()
+        onLiveRequested: livePreview.open()
+        onQueueRequested: queueDialog.open()
+        onQualityRequested: qualityDialog.open()
+        onPrivacyRequested: window.openSettings(1)
+        onResultsRequested: function(detail) {
+            if (detail >= 0) controller.selectDetail(detail)
+            window.showPage("results")
         }
+    }
 
-        Rectangle {
-            id: mediaCard
-            x: 36; y: 191; width: 286; height: parent.height - 310
-            radius: 20; color: "#fcfbf7"; border.color: dropArea.containsDrag ? "#729786" : "#e4e2d7"; border.width: dropArea.containsDrag ? 2 : 1
-            ColumnLayout {
-                anchors.fill: parent; anchors.margins: 18; spacing: 15
-                RowLayout { Layout.fillWidth: true
-                    Text { text: "待检测文件"; font.family: "SimSun"; font.pixelSize: 20; font.bold: true; color: window.ink }
-                    Item { Layout.fillWidth: true }
-                    AppButton { text: "清除"; quiet: true; implicitWidth: 48; implicitHeight: 32; enabled: !!controller.fileName && !controller.busy; onClicked: controller.clearFile() }
-                }
-                RowLayout { Layout.fillWidth: true; spacing: 8
-                    AppButton { objectName: "choosePhoto"; text: "＋ 选择照片"; enabled: !controller.busy; Layout.fillWidth: true; primary: controller.mediaKind === "image"; onClicked: controller.chooseFile("image") }
-                    AppButton { objectName: "chooseVideo"; text: "▷ 选择视频"; enabled: !controller.busy; Layout.fillWidth: true; primary: controller.mediaKind === "video"; onClicked: controller.chooseFile("video") }
-                }
-                ColumnLayout { visible: !!controller.fileName; Layout.fillWidth: true; spacing: 5
-                    Text { text: controller.fileName; color: window.ink; font.pixelSize: 13; font.bold: true; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                    Text { text: controller.metadata; color: window.muted; font.pixelSize: 10; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                }
-                Rectangle {
-                    id: previewArea
-                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 155
-                    radius: 14; color: "#efefe5"; border.color: "#e1e5d9"; clip: true
-                    Column { anchors.centerIn: parent; spacing: 14; visible: !controller.fileName; width: parent.width - 26
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "＋"; font.pixelSize: 46; color: "#8da997" }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "拖入照片或视频"; font.family: "SimSun"; font.pixelSize: 17; color: window.ink }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "或使用上方按钮选择文件"; font.pixelSize: 11; color: window.muted }
-                    }
-                    Image { id: photo; objectName: "mediaImage"; anchors.fill: parent; anchors.margins: 5; source: controller.mediaKind === "image" ? controller.previewUrl : ""; visible: controller.mediaKind === "image" && !!controller.fileName; fillMode: Image.PreserveAspectFit; autoTransform: true; sourceSize.width: 1000; asynchronous: true
-                        onStatusChanged: if (status === Image.Error) controller.showError("照片预览失败，请尝试其他文件。")
-                    }
-                    MediaPlayer {
-                        id: player
-                        objectName: "mediaPlayer"
-                        source: controller.mediaKind === "video" ? controller.previewUrl : ""
-                        videoOutput: videoOutput
-                        audioOutput: AudioOutput { muted: true }
-                        onErrorOccurred: function(error, errorString) { controller.showError("视频预览失败：" + errorString) }
-                    }
-                    VideoOutput { id: videoOutput; anchors.fill: parent; visible: controller.mediaKind === "video" && !!controller.fileName; fillMode: VideoOutput.PreserveAspectFit }
-                    AppButton { anchors.centerIn: parent; visible: controller.mediaKind === "video" && !!controller.fileName; text: player.playbackState === MediaPlayer.PlayingState ? "Ⅱ 暂停预览" : "▷ 播放预览"; onClicked: player.playbackState === MediaPlayer.PlayingState ? player.pause() : player.play() }
-                }
-                RowLayout { Layout.fillWidth: true
-                    Text { text: controller.hasResult ? "原始媒体 · 已有检测记录" : controller.fileName ? "原始媒体 · 尚未完成检测" : "JPG / PNG / WEBP / MP4 等"; font.pixelSize: 10; color: window.muted; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                    AppButton { text: "放大 ↗"; implicitWidth: 64; implicitHeight: 32; quiet: true; enabled: !!controller.fileName && controller.mediaKind === "image"; onClicked: previewDialog.open() }
-                }
-            }
-            DropArea { id: dropArea; anchors.fill: parent; onDropped: function(drop) { if (drop.urls.length === 1) controller.dropFile(drop.urls[0]); else controller.showError("每次请选择一个照片或视频文件。"); } }
+    TaskQueueDialog { id: queueDialog }
+    QualityDialog { id: qualityDialog }
+    Connections {
+        target: controller.taskQueue
+        function onOpenRequested() {
+            if (livePreview.visible) livePreview.close()
+            window.showPage("workspace")
+            if (!queueDialog.visible) queueDialog.open()
         }
-
-        Rectangle {
-            id: resultsCard
-            x: parent.width - width - 36; y: 191; width: 286; height: parent.height - 310
-            radius: 20; color: "#fcfbf7"; border.color: "#e4e2d7"
-            ColumnLayout {
-                anchors.fill: parent; anchors.margins: window.height < 800 ? 18 : 22; spacing: window.height < 800 ? 9 : 18
-                RowLayout { Layout.fillWidth: true
-                    Text { text: "Ⅱ"; color: window.gold; font.pixelSize: 22 }
-                    Text { text: "结果概览"; color: window.ink; font.family: "SimSun"; font.pixelSize: 21; font.bold: true }
-                    Item { Layout.fillWidth: true }
-                    Text { text: "☁"; color: "#d5c5a4"; font.pixelSize: 24 }
-                }
-                Rectangle { Layout.fillWidth: true; height: 1; color: "#e5e2d6" }
-                Repeater {
-                    model: ["AI 整脸生成", "换脸 / 面部篡改"]
-                    ResultSummaryCard {
-                        required property string modelData
-                        required property int index
-                        Layout.fillWidth: true; Layout.preferredHeight: 104
-                        title: modelData
-                        summary: index === 0 ? controller.generationSummary : controller.manipulationSummary
-                        state: index === 0 ? controller.generationState : controller.manipulationState
-                    }
-                }
-
-                Text { text: controller.busy ? "正在辨析，结果会显示在这里。" : controller.hasResult ? "两项结果分别查看；未检出不等于保证真实。" : "完成检测后，在此查看结果。"; color: window.muted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                Item { Layout.fillHeight: true }
-                AppButton { objectName: "resultsEntry"; text: "查看结果与热力图  ↗"; primary: true; Layout.fillWidth: true; implicitHeight: window.height < 800 ? 36 : 44; onClicked: window.showPage("results") }
-            }
-        }
-
-        Rectangle {
-            x: mediaCard.x + mediaCard.width + 12; y: parent.height - 312
-            width: resultsCard.x - x - 12; height: 232
-            radius: 24; color: "#b8f8f6ee"
-        }
-        Column {
-            x: mediaCard.x + mediaCard.width + 16; y: parent.height - 297
-            width: resultsCard.x - x - 16; spacing: 15
-            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: window.stageText; font.family: "SimSun"; font.pixelSize: window.width < 1200 ? 22 : 29; font.letterSpacing: 1; color: window.ink }
-            Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: 12
-                Repeater { model: ["读取文件", "检测人脸", "分析特征"]
-                    Row { required property string modelData; required property int index; spacing: 12
-                        Text { text: (index + 1).toString().padStart(2, "0") + "  " + modelData; font.pixelSize: 11; color: controller.fileName && index === 0 ? window.ink : "#929a8c" }
-                        Rectangle { visible: index < 2; width: window.width < 1200 ? 10 : 22; height: 1; color: "#c8cdbb"; anchors.verticalCenter: parent.verticalCenter }
-                    }
-                }
-            }
-            Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: 10
-                AppButton { objectName: "startDetection"; text: controller.busy ? (controller.cancelling ? "正在取消" : "取消检测") : "开始检测"; primary: true; enabled: controller.busy ? !controller.cancelling : !!controller.fileName && controller.engineReady; implicitWidth: 135; onClicked: controller.busy ? controller.cancelDetection() : controller.startDetection() }
-            }
-            Text { text: (controller.progressText || controller.engineStatus) + "\n生成模型：" + controller.generationModelLabel; width: parent.width; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; color: window.muted; font.pixelSize: 10 }
-        }
-        Text { x: 37; y: parent.height - 86; width: parent.width - 74; text: controller.errorText; color: "#9c6335"; font.pixelSize: 12; wrapMode: Text.Wrap }
-        Rectangle { x: 36; y: parent.height - 57; width: parent.width - 72; height: 1; color: "#dfded0" }
-        Text { x: 37; y: parent.height - 38; text: "ⓘ  分数为模型倾向，不是真假概率。"; color: window.muted; font.pixelSize: 11 }
-        Text { anchors.right: parent.right; anchors.rightMargin: 37; y: parent.height - 38; text: "本机读取 · 媒体不上传"; color: window.muted; font.pixelSize: 11 }
+    }
+    LivePreview { id: livePreview }
+    Connections {
+        target: controller.review
+        function onOpenRequested() { window.showPage("review") }
     }
 
     HistoryPage {
+        id: historyPage
         visible: !window.pet && window.activePage === "history"
         x: 32; y: 108; width: window.width - 64; height: window.height - 145
         onBackRequested: window.showPage("workspace")
         onFileOpened: window.showPage("workspace")
+        onReviewOpened: window.showPage("review")
     }
     ResultPage {
         id: resultsPage
+        onReportRequested: window.visitReport()
         visible: !window.pet && window.activePage === "results"
         x: 32; y: 108; width: window.width - 64; height: window.height - 145
         onBackRequested: window.showPage("workspace")
+    }
+    ReviewDesk {
+        onReportRequested: window.visitReport()
+        onCaseRequested: function(noteId) { window.visitCases(noteId) }
+        visible: !window.pet && window.activePage === "review"
+        x: 32; y: 102; width: window.width - 64; height: window.height - 132
+        onWorkspaceRequested: window.showPage("workspace")
+        onBackRequested: function(index) {
+            if (index >= 0 && index !== controller.selectedDetailIndex) controller.selectDetail(index)
+            window.showPage("results")
+        }
+    }
+
+    CasePage {
+        id: casePage
+        visible: !window.pet && window.activePage === "cases"
+        x: 32; y: 102; width: window.width - 64; height: window.height - 132
+        onBackRequested: {
+            if (window.caseOrigin === "report" && controller.hasResult && controller.report.prepare())
+                reportPage.refresh()
+            window.showPage(controller.hasResult || window.caseOrigin === "history" ? window.caseOrigin : "workspace")
+        }
+        onOpenRequested: function(recordId,batchId,noteId) {
+            if (!controller.reopenBatch(recordId,batchId,noteId)) {
+                window.showPage("cases")
+                casePage.noticeError = true
+                casePage.notice = controller.errorText || "原文件不可用，请确认原件的位置和版本。"
+            }
+        }
+    }
+    ReportPage {
+        id: reportPage
+        visible: !window.pet && window.activePage === "report"
+        x: 32; y: 100; width: window.width - 64; height: window.height - 126
+        onBackRequested: window.showPage(window.reportOrigin)
+        onCaseRequested: function(noteId) { window.visitCases(noteId) }
     }
 
     // The same skinned character and motion state are retained across workspace/pet modes.
@@ -227,18 +254,18 @@ Window {
         id: characterStage
         objectName: "characterStage"
         visible: window.pet || window.activePage === "workspace"
-        x: window.pet ? 0 : 330
-        y: window.pet ? 38 : 173
-        width: window.pet ? window.width : window.width - 660
-        height: window.pet ? window.height - 90 : window.height - 482
+        x: window.pet ? 0 : workbench.centerX
+        y: window.pet ? 38 : workbench.panelTop - 4
+        width: window.pet ? window.width : workbench.centerWidth
+        height: window.pet ? window.height - 90 : workbench.stageBottom - y
         DitingAvatar {
             id: creature
             objectName: "ditingCharacter"
             anchors.fill: parent
             waterSurface: !window.pet
             reducedMotion: controller.reducedMotion
-            listening: controller.busy && !window.reduced ? 1 : 0
-            motion: controller.busy ? "listening" : controller.fileName ? "ready" : "idle"
+            listening: controller.busy && !controller.paused && !window.reduced ? 1 : 0
+            motion: controller.busy && !controller.paused ? "listening" : controller.fileName ? "ready" : "idle"
         }
         MouseArea {
             id: characterMouse
@@ -254,7 +281,7 @@ Window {
             }
             onPositionChanged: function(mouse) {
                 creature.gaze = controller.busy ? 0 : Math.max(-1, Math.min(1, (mouse.x / width - 0.5) * 2))
-                if (window.pet && pressed && !dragged && Math.abs(mouse.x - pressX) + Math.abs(mouse.y - pressY) > 10) {
+                if (window.pet && (pressedButtons & Qt.LeftButton) && !dragged && Math.abs(mouse.x - pressX) + Math.abs(mouse.y - pressY) > 10) {
                     dragged = true; window.startSystemMove()
                 }
             }
@@ -265,30 +292,19 @@ Window {
             ToolTip.delay: 1100
             ToolTip.text: window.pet ? "拖动可停靠，双击展开；右键查看更多" : "点击回应，双击收为桌宠"
         }
-        DropArea { anchors.fill: parent; onDropped: function(drop) { if (drop.urls.length === 1) controller.dropFile(drop.urls[0]); else controller.showError("每次请选择一个文件。"); } }
+        DropArea { anchors.fill: parent; onDropped: function(drop) { workbench.acceptMedia(drop) } }
     }
 
-    Column {
-        visible: window.pet
-        anchors.horizontalCenter: parent.horizontalCenter; y: 6; spacing: 4
-        Rectangle { width: 230; height: 37; color: "#fcfbf7"; radius: 18; border.color: "#dfe1d4"
-            Text { anchors.centerIn: parent; text: "要辨析时，叫我一声。"; font.family: "SimSun"; font.pixelSize: 15; color: window.ink }
-        }
-    }
-    Row {
-        visible: window.pet
-        anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 10; spacing: 5
-        AppButton { text: "照片"; implicitWidth: 66; onClicked: controller.chooseFile("image") }
-        AppButton { text: "视频"; implicitWidth: 66; onClicked: controller.chooseFile("video") }
-        AppButton { text: "展开 ↗"; implicitWidth: 79; enabled: !controller.petTransitioning; onClicked: controller.togglePet() }
-    }
     Menu {
         id: petMenu
+        objectName: "petMenu"
+        popupType: Popup.Window
+        width: 220
         padding: 8
         background: Rectangle { color: "#fcfbf7"; radius: 16; border.color: "#cbd7ca" }
-        MenuItem { text: "打开工作台"; onTriggered: controller.showWorkbench() }
-        MenuItem { text: "选择照片"; onTriggered: controller.chooseFile("image") }
-        MenuItem { text: "选择视频"; onTriggered: controller.chooseFile("video") }
+        MenuItem { text: "选择照片"; enabled: !controller.busy; onTriggered: controller.chooseFile("image") }
+        MenuItem { text: "选择视频"; enabled: !controller.busy; onTriggered: controller.chooseFile("video") }
+        MenuItem { text: "展开工作台"; enabled: !controller.petTransitioning; onTriggered: controller.showWorkbench() }
         MenuSeparator { }
         MenuItem { text: "减少动态效果"; checkable: true; checked: controller.reducedMotion; onTriggered: controller.toggleReducedMotion() }
         MenuItem { text: "始终置顶"; checkable: true; checked: controller.topmost; onTriggered: controller.toggleTopmost() }
@@ -298,71 +314,48 @@ Window {
     AppDialog {
         id: guideDialog; objectName: "guideDialog"
         width: 660; title: "使用说明"
-        eyebrow: "使用说明 / GET STARTED"
-        subtitle: "三个步骤，查看照片与视频中的可疑线索。"
-        confirmText: "开始使用"; footerNote: "本机处理 · 媒体不上传"
-        contentItem: ScrollView {
-            implicitHeight: guideContent.implicitHeight
-            contentWidth: availableWidth; clip: true
-            ScrollBar.vertical.active: true
-            ColumnLayout {
-                id: guideContent; width: parent.width; spacing: 12
-                InfoCard { Layout.fillWidth: true; marker: "01"; title: "选一张照片，或一段视频"; body: "点击选择文件，也可以直接拖入工作台。照片支持放大，视频可静音预览。" }
-                InfoCard { Layout.fillWidth: true; marker: "02"; title: "点击检测，谛听俯耳倾听"; body: "辨析与倾听动作同时开始，结束后回到待机。右侧先显示结果概览，点击查看按钮再进入详细结果。" }
-                InfoCard { Layout.fillWidth: true; marker: "03"; title: "细看线索，保存报告"; body: "逐脸查看生成与篡改结果，视频可查看采样帧。报告默认 PDF，也可选 TXT；历史记录可重新打开。" }
-                Text { Layout.fillWidth: true; text: "未检出不代表真实，分数不是真假概率。选择人脸可查看对应检测项目的关注热力图；颜色不代表精确篡改边界。"; wrapMode: Text.Wrap; font.pixelSize: 13; lineHeight: 1.5; color: "#8c744c" }
+        height: Math.min(parent ? parent.height - 60 : 660, 704)
+        confirmText: "知道了"; footerNote: "F1 查看说明   ·   Esc 关闭"
+        onAboutToShow: guideScroll.contentItem.contentY = 0
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                AppButton {
+                    objectName: "guideShowSteps"
+                    visible: workbench.visible && workbench.empty
+                    text: "查看工作台引导"; implicitHeight: 36; Layout.fillWidth: true
+                    onClicked: { workbench.showSteps(); guideDialog.close() }
+                }
+                AppButton {
+                    objectName: "guideShortcuts"; text: "查看全部快捷操作  ↗"
+                    implicitHeight: 36; Layout.fillWidth: true
+                    onClicked: { guideDialog.close(); window.openSettings(3) }
+                }
+            }
+            ScrollView {
+                id: guideScroll; objectName: "guideScroll"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                contentWidth: availableWidth; clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ColumnLayout {
+                    width: guideScroll.availableWidth - 8; spacing: 12
+                    GridLayout {
+                        Layout.fillWidth: true; columns: 2; columnSpacing: 10; rowSpacing: 10; uniformCellWidths: true
+                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "01"; title: "导入与预检"; body: "照片自动标出人脸，视频抽查画质。多选文件或按 Ctrl+B 打开队列。实时取景只在本机定位人脸，不录制。" }
+                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "02"; title: "检测与查看结果"; body: "照片检查生成与篡改，视频抽帧检查篡改。检测时可暂停或取消。完成后点工作台右下角查看详情。" }
+                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "03"; title: "核对证据与报告"; body: "在报告中点“看依据”，核对原画面和判分。人工复核可对照原片、补标或补采。报告支持 PDF 和 TXT。" }
+                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "04"; title: "管理本机记录"; body: "Ctrl+H 打开历史，Ctrl+K 查看案例，Ctrl+F 搜索。导入前可在设置的“隐私与文件”中切换至临时模式。" }
+                    }
+                    Text { Layout.fillWidth: true; text: "未检出不代表真实，模型分不是真假概率。热力图显示模型关注区域，不能精确划定篡改边界。"; wrapMode: Text.Wrap; font.pixelSize: 13; lineHeight: 1.5; color: "#806132" }
+                }
             }
         }
     }
-    AppDialog {
-        id: settingsDialog; objectName: "settingsDialog"
-        width: 600; title: "工作空间设置"
-        eyebrow: "工作空间设置 / PREFERENCES"
-        subtitle: "显示、角色与检测偏好，集中管理。"
-        footerNote: "偏好自动保存在本机"; confirmText: "完成设置"
-        contentItem: ScrollView {
-            implicitHeight: settingsContent.implicitHeight
-            contentWidth: availableWidth; clip: true
-            ScrollBar.vertical.active: true
-            ColumnLayout {
-                id: settingsContent; width: parent.width; spacing: 14
-                InfoCard { Layout.fillWidth: true; marker: "◎"; title: "当前模型 · " + controller.generationModelLabel; body: controller.generationModelNotice }
-                Rectangle {
-                    Layout.fillWidth: true; implicitHeight: preferences.implicitHeight + 24
-                    radius: 16; color: "#f1f3eb"; border.color: "#e0e6d8"
-                    ColumnLayout {
-                        id: preferences; x: 16; y: 12; width: parent.width - 32; spacing: 6
-                        AppSwitch { objectName: "reducedMotionSwitch"; text: "减少动态效果"; checked: controller.reducedMotion; onClicked: controller.toggleReducedMotion() }
-                        Rectangle { Layout.fillWidth: true; height: 1; color: "#dfe5d7" }
-                        AppSwitch { objectName: "topmostSwitch"; text: "窗口始终置顶"; checked: controller.topmost; onClicked: controller.toggleTopmost() }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    AppButton { objectName: "volumePreviewEntry"; text: "角色立体预览  ↗"; Layout.fillWidth: true; onClicked: { settingsDialog.close(); volumeDialog.open() } }
-                    AppButton { objectName: "technicalDetails"; text: "技术详情  ↗"; Layout.fillWidth: true; onClicked: { settingsDialog.close(); detailsDialog.open() } }
-                }
-                AppButton {
-                    id: advancedToggle; objectName: "advancedModelOptions"; Layout.fillWidth: true
-                    property bool expanded: false
-                    text: expanded ? "收起高级选项  ▴" : "高级选项 · 实验模型  ▾"
-                    quiet: true; onClicked: expanded = !expanded
-                }
-                ColumnLayout {
-                    visible: advancedToggle.expanded; Layout.fillWidth: true; spacing: 10
-                    Text { Layout.fillWidth: true; text: "实验模型用于对照评测，日常无需切换。不同候选在检出率与误报之间各有取舍。"; font.pixelSize: 13; wrapMode: Text.Wrap; color: window.muted }
-                    AppComboBox {
-                        objectName: "generationModelSelector"
-                        Layout.fillWidth: true; enabled: !controller.busy
-                        model: controller.generationModels; textRole: "label"
-                        currentIndex: controller.generationModelIndex
-                        onActivated: function(index) { controller.setGenerationModel(index) }
-                    }
-                    Text { Layout.fillWidth: true; text: "切换后需重新检测，历史结果保留。"; font.pixelSize: 13; wrapMode: Text.Wrap; color: window.muted }
-                }
-                Text { Layout.fillWidth: true; text: "历史只保存文件路径与检测记录，不复制媒体，可从“历史”中删除。"; font.pixelSize: 12; wrapMode: Text.Wrap; color: "#758674"; lineHeight: 1.5 }
-            }
-        }
+    PreferencesDialog {
+        id: settingsDialog
+        onVolumeRequested: volumeDialog.open()
+        onDetailsRequested: detailsDialog.open()
     }
     AppDialog {
         id: volumeDialog
@@ -414,7 +407,7 @@ Window {
             ScrollBar.vertical.active: true
             ColumnLayout {
                 id: technicalContent; width: parent.width; spacing: 12
-                InfoCard { Layout.fillWidth: true; marker: "◎"; title: "模型与媒体"; body: "当前生成模型：" + controller.generationModelLabel + "\n篡改模型：FF++ 基线。视频使用整段 16 帧基线与有采样上限的局部复核；短事件仍可能漏检。普通照片篡改结果仅作复核线索。" }
+                InfoCard { Layout.fillWidth: true; marker: "◎"; title: "模型与媒体"; body: "OpenCV YuNet 在本机定位人脸和五点。画质建议不参与打分。\n当前生成模型：" + controller.generationModelLabel + "\n篡改模型：FF++ 基线。视频使用整段 16 帧基线和局部复核，短事件仍可能漏检。普通照片篡改结果仅作复核线索。" }
                 InfoCard { Layout.fillWidth: true; marker: "◇"; title: "能力与边界"; body: "工作台、桌宠与立体预览均为 23 骨骼坐姿角色，支持眨眼、回应和检测倾听。热力图展示所选人脸的模型关注区域。张嘴表演与四足行走尚待完善。分数是模型倾向，不是真假概率。" }
                 Text { Layout.fillWidth: true; text: "PySide6 / Qt Quick · 本机 SQLite 历史 · PDF / TXT 报告\n独立推理模块与本地资源，不依赖参考项目运行。"; wrapMode: Text.Wrap; color: "#6c806e"; font.pixelSize: 12; lineHeight: 1.5 }
             }
@@ -426,7 +419,12 @@ Window {
         parent: Overlay.overlay; anchors.centerIn: parent
         width: window.width - 100; height: window.height - 90; modal: true
         title: controller.fileName; eyebrow: "媒体预览 / PREVIEW"; confirmText: "关闭预览"
-        Image { anchors.fill: parent; source: previewDialog.visible ? controller.previewUrl : ""; autoTransform: true; fillMode: Image.PreserveAspectFit; sourceSize.width: 2400 }
+        footerNote: "编号仅在当前照片内有效。五点标记双眼、鼻尖和嘴角。"
+        Item {
+            anchors.fill: parent
+            Image { id: previewImage; anchors.fill: parent; source: previewDialog.visible ? controller.previewUrl : ""; autoTransform: true; fillMode: Image.PreserveAspectFit; sourceSize.width: 2400; cache: false }
+            FaceOverlay { image: previewImage; markers: controller.photoMarkers; showPoints: true }
+        }
     }
     MouseArea { visible: !window.pet; width: 18; height: 18; anchors.right: parent.right; anchors.bottom: parent.bottom; cursorShape: Qt.SizeFDiagCursor; onPressed: window.startSystemResize(Qt.RightEdge | Qt.BottomEdge) }
 }

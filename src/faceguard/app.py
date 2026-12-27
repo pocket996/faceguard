@@ -15,10 +15,22 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QSystemTrayIcon
 
 from faceguard.history import HistoryStore
-from faceguard.detection import DetectionWorker, DetailPreviewWorker, task_summary, task_state, detail_records, store_detail_heatmap
+from faceguard.library import LibrarySession
+from faceguard.local_data import LocalData, relink_source
+from faceguard.detection import (DetectionWorker, DetailPreviewWorker, task_summary, task_state,
+                                 detail_records, store_detail_heatmap, face_markers, coverage_text,
+                                 overview_rows, photo_quality_hint)
+from faceguard.live_faces import LiveFaces
+from faceguard.photo_preview import PhotoPreview
+from faceguard.preflight import PreflightSession
+from faceguard.task_queue import TaskQueue
+from faceguard.timeline import clip_range, video_timeline
 from faceguard.model_registry import resource_status, generation_profiles
 from faceguard.data_locations import resolve_data_path
 from faceguard.reports import write_report
+from faceguard.review import ReviewSession
+from faceguard.cases import CaseLibrary
+from faceguard.report_session import ReportSession
 
 UI_DIRECTORY = Path(__file__).resolve().parent / 'ui'
 # Keep Python-owned QML properties and rendering on the GUI thread on Windows.
@@ -33,6 +45,7 @@ class AppController(QObject):
     historyChanged = Signal()
     mediaOpened = Signal()
     detectionFinished = Signal()
+    reviewChanged = Signal()
 
     def __init__(self, settings=None, history_path=None):
         super().__init__()
@@ -40,6 +53,7 @@ class AppController(QObject):
         self._name, self._url, self._metadata, self._error = '', QUrl(), '', ''
         self._kind = 'image'
         self._reduced = self.settings.value('reducedMotion', False, type=bool)
+        self._onboarding_dismissed = self.settings.value('onboardingDismissed', False, type=bool)
         self._topmost = self.settings.value('topmost', False, type=bool)
         self._pet = False
         self.window = None
@@ -48,12 +62,25 @@ class AppController(QObject):
         self._transitioning = False
         self._fade = None
         self._worker, self._analyzer = None, None
+        self._photo_preview = PhotoPreview()
+        self._live_faces = LiveFaces()
+        self._preflight = PreflightSession(self)
+        self._photo_preview.changed.connect(self._preview_changed)
+        self._photo_size = self._frame_size = (0, 0)
         self._generation_models = generation_profiles()
         selected = self.settings.value('generationModel', 'stable')
         self._generation_model_index = next((i for i, p in enumerate(self._generation_models) if p['id'] == selected), 0)
         self._busy, self._cancelling = False, False
+        self._pause_requested = self._paused = self._closing = False
+        self._queue = TaskQueue(self, PHOTOS, VIDEOS)
+        self._queue.runningChanged.connect(self.changed)
+        self._queue_preview = ''
+        self._source_signature = None
         self._progress, self._result = '', {}
-        self._history_id = None
+        self._published_result = self._result
+        self._selected_record = {}
+        self.changed.connect(self._refresh_review)
+        self._history_id, self._batch_id = None, ''
         self._detail_url, self._detail_text = QUrl(), ''
         self._frame_url = QUrl()
         self._heatmap_url, self._heatmap_status = QUrl(), '选择人脸后查看模型关注区域'
@@ -65,7 +92,17 @@ class AppController(QObject):
             history_path = (Path(self.settings.fileName()).parent / 'history.sqlite3' if settings is not None
                             else Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / 'history.sqlite3')
         self.history = HistoryStore(history_path)
+        self._review = ReviewSession(self.history, self)
+        self._review.stored.connect(self.historyChanged)
+        self._cases = CaseLibrary(self.history, self._review, self)
+        self.historyChanged.connect(self._cases.refresh)
+        self._cases.stored.connect(self.historyChanged)
+        self._report = ReportSession(self)
+        self._library = LibrarySession(self)
+        self._local_data = LocalData(self)
 
+    library = Property(QObject, lambda self: self._library, constant=True)
+    localData = Property(QObject, lambda self: self._local_data, constant=True)
     fileName = Property(str, lambda self: self._name, notify=changed)
     previewUrl = Property(QUrl, lambda self: self._url, notify=changed)
     metadata = Property(str, lambda self: self._metadata, notify=changed)
@@ -74,19 +111,43 @@ class AppController(QObject):
     petMode = Property(bool, lambda self: self._pet, notify=settingsChanged)
     petTransitioning = Property(bool, lambda self: self._transitioning, notify=settingsChanged)
     reducedMotion = Property(bool, lambda self: self._reduced, notify=settingsChanged)
+    onboardingDismissed = Property(bool, lambda self: self._onboarding_dismissed, notify=settingsChanged)
     topmost = Property(bool, lambda self: self._topmost, notify=settingsChanged)
     historyRecords = Property('QVariantList', lambda self: self.history.list(), notify=historyChanged)
-    historyCount = Property(int, lambda self: len(self.history.list()), notify=historyChanged)
+    historyCount = Property(int, lambda self: self._library.total, notify=historyChanged)
     generationModels = Property('QVariantList', lambda self: self._generation_models, notify=settingsChanged)
     generationModelIndex = Property(int, lambda self: self._generation_model_index, notify=settingsChanged)
     generationModelLabel = Property(str, lambda self: self._generation_models[self._generation_model_index]['label'], notify=settingsChanged)
     generationModelNotice = Property(str, lambda self: self._generation_models[self._generation_model_index].get('notice', '此候选仍可能漏检陌生生成工具，请同时关注真实照片误报。'), notify=settingsChanged)
-    busy = Property(bool, lambda self: self._busy, notify=changed)
+    busy = Property(bool, lambda self: self._busy or self._queue.running, notify=changed)
+    pauseRequested = Property(bool, lambda self: self._pause_requested, notify=changed)
+    paused = Property(bool, lambda self: self._paused, notify=changed)
+    canPause = Property(bool, lambda self: self._worker is not None and not self._cancelling and not self._result, notify=changed)
+    taskQueue = Property(QObject, lambda self: self._queue, constant=True)
+    preflight = Property(QObject, lambda self: self._preflight, constant=True)
     cancelling = Property(bool, lambda self: self._cancelling, notify=changed)
     engineReady = Property(bool, lambda self: self._engine_ready, notify=changed)
     engineStatus = Property(str, lambda self: self._engine_status, notify=changed)
     progressText = Property(str, lambda self: self._progress, notify=changed)
     hasResult = Property(bool, lambda self: bool(self._result), notify=changed)
+    partialResult = Property(bool, lambda self: bool(self._result.get('errors')), notify=changed)
+    hasFaces = Property(bool, lambda self: bool(self._result.get('faces')), notify=changed)
+    overviewRows = Property('QVariantList', lambda self: overview_rows(self._result, self._kind == 'video', self._busy), notify=changed)
+    coverageText = Property(str, lambda self: coverage_text(self._result), notify=changed)
+    locationText = Property(str, lambda self: self._photo_preview.status, notify=changed)
+    liveFaces = Property(QObject, lambda self: self._live_faces, constant=True)
+    review = Property(QObject, lambda self: self._review, constant=True)
+    cases = Property(QObject, lambda self: self._cases, constant=True)
+    report = Property(QObject, lambda self: self._report, constant=True)
+    videoTimeline = Property('QVariantMap', lambda self: video_timeline(self._result), notify=reviewChanged)
+    reviewItems = Property('QVariantList', lambda self: [
+        dict(title=r['title'], attention=r['attention']) for r in detail_records(self._result)
+    ], notify=reviewChanged)
+    photoQualityHint = Property(str, lambda self: self.photo_quality_hint(), notify=changed)
+    selectedIssues = Property('QStringList', lambda self: self._selected_record.get('quality', {}).get('issues', []), notify=changed)
+    selectedClip = Property('QVariantMap', lambda self: clip_range(self._result, self._selected_record), notify=changed)
+    photoMarkers = Property('QVariantList', lambda self: self.photo_markers(), notify=changed)
+    detailMarkers = Property('QVariantList', lambda self: self.detail_markers(), notify=changed)
     generationSummary = Property(str, lambda self: ('视频暂不支持此项' if self._kind == 'video' and not self._result else task_summary(self._result, 'generation')), notify=changed)
     manipulationSummary = Property(str, lambda self: task_summary(self._result, 'manipulation'), notify=changed)
     generationState = Property(str, lambda self: 'unavailable' if self._kind == 'video' else ('working' if self._busy else task_state(self._result, 'generation')), notify=changed)
@@ -99,9 +160,57 @@ class AppController(QObject):
     heatmapUrl = Property(QUrl, lambda self: self._heatmap_url, notify=changed)
     heatmapStatus = Property(str, lambda self: self._heatmap_status, notify=changed)
     detailBusy = Property(bool, lambda self: self._detail_busy, notify=changed)
-    selectedDetailIndex = Property(int, lambda self: self._selected_detail, notify=changed)
+    selectedDetailIndex = Property(int, lambda self: self._pending_detail if self._pending_detail is not None else self._selected_detail, notify=changed)
+
+    @Slot()
+    def _preview_changed(self):
+        preview = self._photo_preview
+        if self._kind == 'image' and preview.status and preview.status != '正在定位人脸':
+            self._preflight.from_photo(preview.faces, preview.size, preview.status)
+        self.changed.emit()
+
+    @Slot()
+    def _refresh_review(self):
+        # Selections and cached heatmaps must not rebuild the timeline or the face list.
+        if self._published_result is not self._result:
+            self._published_result = self._result
+            if not self._result:
+                self._batch_id = ''
+                self._review.reset()
+            self.reviewChanged.emit()
+
+    def photo_quality_hint(self):
+        if self._kind != 'image':
+            return ''
+        return photo_quality_hint(detail_records(self._result) if self._result else self._photo_preview.faces)
+
+    @Slot(result=bool)
+    def canReplay(self):
+        if self._busy or not self.selectedClip:
+            return False
+        try:
+            stat = Path(self._url.toLocalFile()).stat()
+            if self._result.get('source_signature') == dict(size=stat.st_size, mtime_ns=stat.st_mtime_ns):
+                return True
+        except OSError:
+            pass
+        self.showError('原视频已变化或无法读取，请重新选择并检测。')
+        return False
+
+    def photo_markers(self):
+        if self._kind != 'image':
+            return []
+        if self._result:
+            return face_markers(detail_records(self._result), self._photo_size)
+        return face_markers(self._photo_preview.faces, self._photo_preview.size)
+
+    def detail_markers(self):
+        if self._selected_detail < 0 or self._frame_url.isEmpty():
+            return []
+        return face_markers(detail_records(self._result), self._frame_size, self._selected_detail)
 
     def _reset_detail(self):
+        self._selected_record = {}
         for worker in self._preview_workers:
             worker.cancel()
         self._detail_url, self._detail_text, self._preview_token = QUrl(), '', None
@@ -111,7 +220,7 @@ class AppController(QObject):
 
     @Slot()
     def ensureDetail(self):
-        if self._selected_detail < 0 and not self._busy and detail_records(self._result):
+        if self.selectedDetailIndex < 0 and not self._busy and detail_records(self._result):
             self.selectDetail(0)
 
     @Slot()
@@ -145,6 +254,7 @@ class AppController(QObject):
             self.showError(str(error))
             return
         record = records[index]
+        self._selected_record = record
         self._detail_text = record['title'] + '\n' + record['text']
         self._detail_url = QUrl()
         self._frame_url = QUrl()
@@ -162,6 +272,7 @@ class AppController(QObject):
         self._preview_workers.append(worker)
         def ready(filename, frame_filename):
             if token == self._preview_token:
+                self._frame_size = worker.frame_size
                 self._detail_url = QUrl.fromLocalFile(filename)
                 self._frame_url = QUrl.fromLocalFile(frame_filename)
                 self.changed.emit()
@@ -206,20 +317,61 @@ class AppController(QObject):
         from faceguard.inference.result_text import result_lines
         return '\n'.join(result_lines(self._result))
 
-    @Slot()
-    def startDetection(self):
-        if self._busy or not self._name:
-            return
+    def check_engine(self):
+        old_status = self._engine_status
         self._engine_ready, self._engine_status = resource_status()
         if not self._engine_ready:
             self.showError(self._engine_status)
+        else:
+            if self._error == old_status:
+                self._error = ''
+            self.changed.emit()
+        return self._engine_ready
+
+    def queue_preview(self, key):
+        self._queue_preview = key
+
+    def run_queued(self, row):
+        if not self.load_file(row['path'], record_history=False, queued=True):
+            reason = self._error
+            self._clear_media()
+            self.showError(f"无法打开「{row['name']}」{reason}")
+            row['info'] = reason
+            return False
+        self._queue_preview = row['id']
+        self._history_id = row['record'] or None
+        if self._history_id:
+            try:
+                if not self.history.get(self._history_id):
+                    self._history_id = None
+            except (OSError, sqlite3.Error):
+                self.showError('无法访问历史记录，请稍后重试。')
+                return False
+        self._begin_detection()
+        return True
+
+    @Slot()
+    def startDetection(self):
+        if self.busy or self._review.busy or self._report.busy or self._local_data.busy or not self._name or self._closing:
             return
+        if self._queue_preview and self._queue.start_preview(self._queue_preview):
+            return
+        if self.check_engine():
+            self._begin_detection()
+
+    def _begin_detection(self):
+        self._pause_requested = self._paused = False
+        self._batch_id = ''
         self._busy, self._cancelling, self._result, self._error = True, False, {}, ''
+        if not self._history_id:
+            self._add_history(Path(self._url.toLocalFile()))
         self._reset_detail()
         self._progress = '正在校验并加载本机模型'
         self._worker = DetectionWorker(self._url.toLocalFile(), analyzer=self._analyzer,
+                                       source_signature=self._source_signature,
                                        generation_profile=self._generation_models[self._generation_model_index]['id'])
         self._worker.progress.connect(self._on_progress)
+        self._worker.suspended.connect(self._on_paused)
         self._worker.completed.connect(self._on_result)
         self._worker.failed.connect(self._on_failure)
         self._worker.cancelled.connect(self._on_cancelled)
@@ -230,20 +382,37 @@ class AppController(QObject):
 
     @Slot(int)
     def setGenerationModel(self, index):
-        if self._busy or not 0 <= index < len(self._generation_models) or index == self._generation_model_index:
+        if self.busy or self._review.busy or not 0 <= index < len(self._generation_models) or index == self._generation_model_index:
             return
         self._generation_model_index = index
         self.settings.setValue('generationModel', self._generation_models[index]['id'])
         self._analyzer = None
         self._result = {}
         self._reset_detail()
+        if self._name and self._kind == 'image' and not self._photo_preview.status:
+            self._photo_preview.start(Path(self._url.toLocalFile()))
         self._progress = '生成模型已切换，请重新检测；历史记录保留原结果'
         self.settingsChanged.emit()
         self.changed.emit()
 
     @Slot()
+    def togglePause(self):
+        if self.canPause:
+            self._pause_requested = not self._pause_requested
+            self._paused = False
+            self._worker.set_paused(self._pause_requested)
+            self.changed.emit()
+
+    @Slot()
+    def _on_paused(self):
+        if self._pause_requested and not self._cancelling:
+            self._paused = True
+            self.changed.emit()
+
+    @Slot()
     def cancelDetection(self):
-        if self._busy and self._worker:
+        if self._busy and self._worker and not self._result:
+            self._pause_requested = self._paused = False
             self._cancelling = True
             self._progress = '正在取消，等待当前模型或采样步骤结束'
             self._worker.cancel()
@@ -259,10 +428,13 @@ class AppController(QObject):
         self._progress = names.get(stage, stage) + (f' · {done}/{total}' if total else '')
         self.changed.emit()
 
-    def _record_result(self, result, status):
+    def _record_result(self, result, status, new_batch=False):
         if self._history_id:
             try:
-                self.history.set_result(self._history_id, result, status)
+                batch = self.history.set_result(self._history_id, result, status,
+                                                new_batch=new_batch, batch_id=self._batch_id if result else '')
+                if result:
+                    self._batch_id = batch
                 self.historyChanged.emit()
             except (OSError, sqlite3.Error):
                 self._error = '检测状态未能写入历史记录，可手动保存报告。'
@@ -274,20 +446,28 @@ class AppController(QObject):
             return
         self._result = result
         self._progress = '检测完成' if not result.get('errors') else '部分检测完成，请查看详情'
-        self._record_result(result, 'partial' if result.get('errors') else 'completed')
+        self._record_result(result, 'partial' if result.get('errors') else 'completed', new_batch=True)
+        self._queue.resolve('partial' if result.get('errors') else 'completed',
+                            result=result, record=self._history_id, batch=self._batch_id)
+        self._review.bind(self._url.toLocalFile(), result, self._history_id, self._batch_id, self._photo_size)
         self.changed.emit()
         self.detectionFinished.emit()
 
     @Slot(str)
     def _on_failure(self, message):
+        if self._cancelling:
+            self._on_cancelled()
+            return
         self._error, self._progress = '检测未完成：' + message, '检测未完成'
         self._record_result(None, 'failed')
+        self._queue.resolve('failed', message, record=self._history_id)
         self.changed.emit()
 
     @Slot()
     def _on_cancelled(self):
         self._result, self._progress = {}, '检测已取消'
         self._record_result(None, 'cancelled')
+        self._queue.resolve('cancelled', '可重新加入待检测列表', record=self._history_id)
         self.changed.emit()
 
     @Slot()
@@ -295,13 +475,22 @@ class AppController(QObject):
         worker = self._worker
         self._analyzer = worker.analyzer
         self._worker, self._busy, self._cancelling = None, False, False
+        self._pause_requested = self._paused = False
         worker.deleteLater()
+        if self._queue.current:
+            self._queue.finished()
         self.changed.emit()
 
     def export_report(self, filename):
         if not self._result:
             raise ValueError('请先完成检测。')
-        write_report(filename, self._result, self.result_text())
+        if Path(filename).suffix.lower() == '.json':
+            write_report(filename, self._result, self.result_text())
+            return
+        from faceguard.report_export import export_document
+        from faceguard.report_model import build_document, edition
+        doc, _ = build_document(self._result, self._batch_id)
+        export_document(filename, edition(doc))
 
     @Slot()
     def saveReport(self):
@@ -320,15 +509,25 @@ class AppController(QObject):
 
     @Slot()
     def shutdown(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._queue.shutdown()
+        self._preflight.shutdown()
+        self._report.shutdown()
+        self._review.shutdown()
+        self._live_faces.shutdown()
+        self._photo_preview.shutdown()
         self._reset_detail()
         if self._worker:
             self._cancelling = True
             self._worker.cancel()
             self._worker.wait()
-            if self._busy:
+            if self._busy and not self._result:
                 self._record_result(None, 'cancelled')
         for worker in self._preview_workers:
             worker.wait()
+        self._local_data.shutdown()
         if self._preview_directory is not None:
             self._preview_directory.cleanup()
             self._preview_directory = None
@@ -336,14 +535,35 @@ class AppController(QObject):
 
     @Slot(str)
     def chooseFile(self, kind):
-        if self._busy:
+        if self.busy or self._review.busy or self._report.busy or self._local_data.busy:
             self.showError('请等待检测完成或取消后再更换文件。')
             return
-        filters = ('照片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)' if kind == 'image'
-                   else '视频 (*.mp4 *.mov *.avi *.mkv *.webm *.m4v *.wmv)')
-        path, _ = QFileDialog.getOpenFileName(None, '选择照片' if kind == 'image' else '选择视频', '', filters)
-        if path:
-            self.load_file(path)
+        types = {'image': ('照片', PHOTOS), 'video': ('视频', VIDEOS), 'media': ('照片或视频', PHOTOS | VIDEOS),
+                 'queue': ('照片或视频', PHOTOS | VIDEOS)}
+        label, extensions = types[kind]
+        filters = label + ' (' + ' '.join('*' + ext for ext in sorted(extensions)) + ')'
+        paths, _ = QFileDialog.getOpenFileNames(None, '选择' + label + '（可多选）', '', filters)
+        if paths:
+            self._import_files(paths, kind=='queue')
+
+    def _import_files(self, paths, queue=False):
+        if self._local_data.busy:
+            return
+        if len(paths)==1 and not queue:
+            if paths[0]:
+                self.load_file(paths[0])
+            else:
+                self.showError('请选择本机照片或视频，不支持网络地址。')
+        elif paths and not self._review.busy and not self._report.busy:
+            self._queue.add_files(paths)
+            if self._pet:
+                self.togglePet()
+            self._queue.openRequested.emit()
+
+    @Slot('QVariantList', bool)
+    def dropFiles(self, urls, queue=False):
+        local = [value if isinstance(value,QUrl) else QUrl(str(value)) for value in urls]
+        self._import_files([url.toLocalFile() if url.isLocalFile() else '' for url in local], queue)
 
     @Slot(QUrl)
     def dropFile(self, url):
@@ -352,8 +572,15 @@ class AppController(QObject):
         else:
             self.showError('请选择本机照片或视频，不支持网络地址。')
 
-    def load_file(self, filename, record_history=True):
-        if self._busy:
+    def _add_history(self, path):
+        try:
+            self._history_id = self.history.add(path, self._kind, self._metadata)
+            self.historyChanged.emit()
+        except (OSError, sqlite3.Error):
+            self._error = '文件已打开，但历史记录写入失败。'
+
+    def load_file(self, filename, record_history=True, *, queued=False):
+        if self._busy or (self._queue.running and not queued) or self._review.busy or self._report.busy or self._local_data.busy:
             self.showError('请等待检测完成或取消后再更换文件。')
             return False
         path = resolve_data_path(filename)
@@ -363,7 +590,8 @@ class AppController(QObject):
             suffix = path.suffix.lower()
             if suffix not in PHOTOS | VIDEOS:
                 raise ValueError('暂不支持此格式，请选择照片或视频。')
-            size = path.stat().st_size
+            stat = path.stat()
+            size = stat.st_size
             if not size:
                 raise ValueError('这是一个空文件，请重新选择。')
             metadata = f'{size / 1024 / 1024:.2f} MB  ·  {suffix[1:].upper()}'
@@ -376,23 +604,36 @@ class AppController(QObject):
                 dimensions = reader.size()
                 if dimensions.width() * dimensions.height() > 80_000_000:
                     raise ValueError('照片尺寸过大，请将分辨率缩小到 8000 万像素以内。')
-                if reader.read().isNull():
+                decoded = reader.read()
+                if decoded.isNull():
                     raise ValueError('照片读取失败，请重新选择。')
+                dimensions = decoded.size()
                 metadata += f'  ·  {dimensions.width()} × {dimensions.height()}'
-            self._name, self._url = path.name, QUrl.fromLocalFile(str(path.resolve()))
+            url = QUrl.fromLocalFile(str(path.resolve()))
+            if url == self._url:
+                # Same path can point to replacement bytes after a failed attempt.
+                self._url = QUrl()
+                self.changed.emit()
+            self._source_signature = dict(size=size, mtime_ns=stat.st_mtime_ns)
+            self._name, self._url = path.name, url
+            self._queue_preview = ''
+            self._preflight.clear()
             self._metadata, self._kind, self._error = metadata, kind, ''
             self._result, self._progress, self._history_id = {}, '', None
             self._reset_detail()
+            self._photo_size = (dimensions.width(), dimensions.height()) if kind == 'image' else (0, 0)
+            if kind == 'image':
+                self._photo_preview.start(path)
+            else:
+                self._photo_preview.clear()
+                self._preflight.inspect(str(path))
             if record_history:
-                try:
-                    self._history_id = self.history.add(path, kind, metadata)
-                    self.historyChanged.emit()
-                except (OSError, sqlite3.Error):
-                    self._error = '文件已打开，但历史记录写入失败。'
+                self._add_history(path)
             self.changed.emit()
-            if self._pet:
+            if self._pet and not queued:
                 self.togglePet()
-            self.mediaOpened.emit()
+            if not queued:
+                self.mediaOpened.emit()
             return True
         except (OSError, ValueError) as error:
             self.showError(str(error))
@@ -400,7 +641,11 @@ class AppController(QObject):
 
     @Slot(str, result=bool)
     def reopenRecord(self, identifier):
-        record = self.history.get(identifier)
+        return self.reopenBatch(identifier, '', '')
+
+    @Slot(str, str, str, result=bool)
+    def reopenBatch(self, identifier, batch_id, review_id, *, workspace=False):
+        record = self.history.get(identifier, batch_id)
         if record is None:
             self.showError('这条历史记录已不存在。')
             return False
@@ -409,28 +654,111 @@ class AppController(QObject):
         self._history_id = identifier
         if record.get('result_json'):
             try:
-                self._result = json.loads(record['result_json'])
+                restored = json.loads(record['result_json'])
+                # Validate required fields before publishing the result to any QML bindings.
+                detail_records(restored)
+                self._result = restored
                 signature = self._result.get('source_signature')
                 stat = Path(self._url.toLocalFile()).stat()
                 if signature != dict(size=stat.st_size, mtime_ns=stat.st_mtime_ns):
                     self._result = {}
                     self._progress = '原文件已变化或缺少版本记录，请重新检测'
                 else:
+                    self._batch_id = record.get('batch_id', '')
+                    self._review.bind(self._url.toLocalFile(), self._result, identifier, self._batch_id,
+                                      self._photo_size, record.get('reviews', []), record.get('read_keys', []))
+                    self._photo_preview.clear()
+                    if self._kind == 'image':
+                        faces = next(iter(self._result.get('results', {}).values()), self._result).get('face_results', [])
+                        self._preflight.from_photo(faces, self._photo_size, '历史检测' if faces else '未找到人脸')
                     self._progress = '已读取上次检测记录'
-            except (TypeError, ValueError):
-                self._error = '历史结果无法读取，请重新检测。'
+            except (TypeError, ValueError, KeyError, IndexError, AttributeError, OSError):
+                self._result = {}
+                self._error = '历史结果不完整或原文件无法读取，请重新检测。'
         self.changed.emit()
+        if batch_id or review_id:
+            if not self._result:
+                return False
+            if workspace:
+                return True
+            if review_id:
+                return self._review.focusNote(review_id)
+            return self._review.enter(-1)
         return True
 
     @Slot(str)
     def deleteRecord(self, identifier):
+        if self.busy or self._local_data.busy:
+            return
         self.history.delete(identifier)
+        self._queue.forget_history(identifier)
+        if identifier == self._history_id:
+            self._history_id, self._batch_id = None, ''
+            self._review.forget()
         self.historyChanged.emit()
 
     @Slot()
     def clearHistory(self):
+        if self.busy or self._local_data.busy:
+            return
         self.history.clear()
+        self._queue.forget_history()
+        self._history_id, self._batch_id = None, ''
+        self._review.forget()
         self.historyChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def relinkRecord(self, identifier, batch_id):
+        if not self._local_data.ready():
+            return False
+        try:
+            row = self.history.get(identifier, batch_id)
+            if not row or not batch_id:
+                raise ValueError('找不到可重新关联的批次。')
+            extensions = PHOTOS if row['kind'] == 'image' else VIDEOS
+            name, _ = QFileDialog.getOpenFileName(None, '为本次导入的所有批次选择原件（核对大小与修改时间）',
+                                                  '', '原件 (' + ' '.join('*' + e for e in sorted(extensions)) + ')')
+            if not name:
+                self.showError('')
+                return False
+            path = relink_source(self.history, identifier, batch_id, name, extensions)
+        except ValueError as exc:
+            self.showError(str(exc))
+            return False
+        except (sqlite3.Error, OSError, RuntimeError):
+            self.showError('无法关联该文件，请检查原件和本机历史库。')
+            return False
+        self._queue.relinked(identifier, path)
+        if self._history_id == identifier:
+            self._clear_media()
+            self._report.reset()
+        self._error = ''
+        self.changed.emit()
+        self.historyChanged.emit()
+        return True
+
+    def clear_workspace(self):
+        self._queue.clear()
+        self._clear_media()
+        self._report.reset()
+        self._library.reset()
+        self.changed.emit()
+        cleaned = self._review.clear_previews()
+        if self._preview_directory is not None:
+            try:
+                self._preview_directory.cleanup()
+                self._preview_directory = None
+            except OSError:
+                cleaned = False
+        if not cleaned:
+            self.showError('部分预览文件暂时被占用，可稍后重新清理。')
+        return cleaned
+
+    def replace_history(self, store):
+        cleaned = self.clear_workspace()
+        self.history = self._review.history = self._cases.history = store
+        self.historyChanged.emit()
+        return cleaned
 
     @Slot(str)
     def showError(self, message):
@@ -439,13 +767,28 @@ class AppController(QObject):
 
     @Slot()
     def clearFile(self):
-        if self._busy:
+        if self.busy:
             self.showError('请先取消正在进行的检测。')
             return
+        self._clear_media()
+        self.changed.emit()
+
+    def _clear_media(self):
         self._name, self._url, self._metadata, self._error = '', QUrl(), '', ''
+        self._source_signature = None
+        self._kind, self._photo_size = 'image', (0,0)
+        self._queue_preview = ''
+        self._preflight.clear()
         self._result, self._progress, self._history_id = {}, '', None
         self._reset_detail()
-        self.changed.emit()
+        self._photo_preview.clear()
+
+    @Slot(bool)
+    def setOnboardingDismissed(self, value):
+        if value != self._onboarding_dismissed:
+            self._onboarding_dismissed = value
+            self.settings.setValue('onboardingDismissed', value)
+            self.settingsChanged.emit()
 
     @Slot()
     def savePreferences(self):

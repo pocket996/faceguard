@@ -2,7 +2,8 @@
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / 'src'))
+if not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'src'))
 
 try:
     from faceguard.app import main
@@ -13,4 +14,7 @@ except ModuleNotFoundError as error:
     raise
 
 if __name__ == '__main__':
+    if '--verify-package' in sys.argv:
+        from faceguard.package_check import verify
+        raise SystemExit(verify())
     main()

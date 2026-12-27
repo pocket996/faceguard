@@ -7,6 +7,7 @@ import numpy as np
 
 from .core import detect_face_crops, score_images
 from faceguard.model_registry import checked_resource
+from faceguard.video_decode import frame_count, read_frame, sparse_capture
 
 
 def coarse_targets(frame_count, fps, minimum=48, maximum=96):
@@ -131,11 +132,9 @@ def calibrated_windows(pairs, threshold, fps, duration):
 
 
 def analyze_video(predictor, path, progress=None):
-    capture = cv2.VideoCapture(str(path))
+    capture = sparse_capture(path)
     try:
-        if not capture.isOpened():
-            raise ValueError('Cannot open video')
-        count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        count = frame_count(capture)
         raw_fps = float(capture.get(cv2.CAP_PROP_FPS))
         fps = raw_fps if math.isfinite(raw_fps) and .1 <= raw_fps <= 240 else None
         initial, legacy_indices = coarse_targets(count, fps)
@@ -143,15 +142,8 @@ def analyze_video(predictor, path, progress=None):
         frame_threshold = float(predictor.state['frame_threshold'])
         def sample(targets, phase):
             for step, index in enumerate(targets):
-                if not capture.set(cv2.CAP_PROP_POS_FRAMES, index):
-                    raise ValueError('Video backend cannot seek accurately')
-                ok, frame = capture.read()
-                if not ok:
-                    raise ValueError(f'Video sample {index} could not decode')
-                actual = capture.get(cv2.CAP_PROP_POS_FRAMES) - 1
-                if not math.isfinite(actual) or abs(actual - index) > .5:
-                    raise ValueError('Video frame seeking position is inconsistent')
-                detected, total = detect_face_crops(frame, predictor.detector)
+                # Crops own their pixels. Release the full frame before scoring or pausing.
+                detected, total = detect_face_crops(read_frame(capture, index), predictor.detector)
                 scores = score_images(predictor.model, predictor.head, predictor.transform,
                                       [r['image'] for r in detected], predictor.device) if detected else []
                 faces = []

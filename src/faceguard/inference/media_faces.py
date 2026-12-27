@@ -1,7 +1,19 @@
 """Shared YuNet face crops without importing PyTorch; preserves training rounding."""
+from pathlib import Path
+
 import cv2
 import numpy as np
 from PIL import Image
+
+from .face_quality import assess_face_quality
+
+
+def create_face_detector(weight, size=(320, 320)):
+    """OpenCV's Windows file reader can lose Unicode in the installation path."""
+    if str(weight).isascii():
+        return cv2.FaceDetectorYN.create(str(weight), '', size, .8, .3, 5000)
+    model = np.frombuffer(Path(weight).read_bytes(), dtype=np.uint8)
+    return cv2.FaceDetectorYN.create('onnx', model, np.empty(0, dtype=np.uint8), size, .8, .3, 5000)
 
 
 def detect_face_crops(frame, detector, max_faces=32):
@@ -29,8 +41,12 @@ def detect_face_crops(frame, detector, max_faces=32):
         if x2 <= x1 or y2 <= y1:
             continue
         face_image = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_AREA)
+        # YuNet returns five (x, y) pairs between the detection box and score.
+        points = face[4:14].reshape(5, 2) / scale if len(face) >= 15 else ()
+        detected_bbox = [float(x), float(y), float(w), float(h)]
         records.append(dict(face_id=len(records) + 1, bbox=[int(x1), int(y1), int(x2), int(y2)],
-                            detected_bbox=[float(x), float(y), float(w), float(h)],
+                            detected_bbox=detected_bbox, quality=assess_face_quality(frame, detected_bbox),
+                            landmarks=[point.tolist() for point in points if np.isfinite(point).all()],
                             detector_confidence=float(face[-1]),
                             image=Image.fromarray(cv2.cvtColor(face_image, cv2.COLOR_BGR2RGB))))
     return records, len(ordered)

@@ -1,6 +1,42 @@
-# 历史 v0.1.0 Windows CPU 包构建记录
+# 构建 Windows x64 CPU 便携包
 
-本文保留旧发布版的构建过程，以下命令是历史记录，不作为当前正式应用的新打包步骤。`reference_run` 已封存，不再在其中创建新构建环境或输出；当前谛听正式界面尚未制作新安装包。后续正式打包入口与输出须置于归档外。
+## 当前谛听桌面版
+
+本分支用 `run_app.py` 和 `src/faceguard/` 构建，打包入口是 `scripts/build_windows_release.py`。生成本机 ZIP、校验值与未压缩程序，不会上传或安装。收到 ZIP 的人只需完整解压并双击 `FaceGuard.exe`。首次运行需要可用的 Windows 图形驱动。
+
+在 Windows x64 上使用 Python 3.11 和 CPU 版 PyTorch。可复用满足版本要求的 Miniforge 环境。需要单独搭建时，在项目根目录用 PowerShell 运行以下命令。
+
+```powershell
+py -3.11 -m venv outputs/release-env
+$python = ".\outputs\release-env\Scripts\python.exe"
+& $python -m pip install -r requirements-release.txt
+& $python scripts/build_windows_release.py --output outputs/release/windows
+```
+
+输出使用 `outputs/` 下的新目录。再次构建时换一个名称，例如 `outputs/release/windows-r2`，以免覆盖旧包。构建前请取消开发机的 `FACEGUARD_MODEL_DIR` 覆盖。PyInstaller 依赖分析可能持续数分钟，进度见输出目录的 `freeze.log`。
+
+- `FaceGuard-windows-x64-cpu.zip` 是便携包。`dist/FaceGuard/` 下有未压缩程序，保留同级的 `_internal`、`weights`、使用说明、许可证与 `BUILD_INFO.json`。
+- 构建时按两份 manifest 核对稳定模型、候选与配置，复制 13 份模型相关资源并逐文件核验。实际运行读取 EXE 旁边的资源。包中不需要训练数据、开发环境、历史库、案例备份或归档源码。
+- `SHA256SUMS.txt` 记录 ZIP 的 SHA-256。请用可信渠道取得程序和校验值。便携包未签名，校验值只能用于比对文件内容。
+
+### 在本机复查解压后的程序
+
+只对自己构建的包运行下面的检查。将最后一个路径换成本机已获许可、能清晰定位人脸的照片。
+
+```powershell
+& $python scripts/check_windows_package.py --build outputs/release/windows --photo "D:\样例\单人照.jpg"
+Get-FileHash -Algorithm SHA256 outputs/release/windows/FaceGuard-windows-x64-cpu.zip
+```
+
+脚本校验 ZIP 与全部模型，在含中文和空格的临时目录解压，去掉开发环境的 Python、Qt、Miniforge 搜索路径，再启动其中的 EXE。它会生成一段重复示例照片的 24 帧临时视频，使用独立设置和临时历史库，检查工作台、角色、人脸定位、照片双项推理、热力图、PDF 预览、视频推理及备份。输出 `verified/report.json` 和未导入照片的空工作台截图，检查完成后清理临时素材。测试流程不度量模型准确率，其他电脑仍需单独验收。
+
+### 使用边界
+
+手动复制便携包不会转移本机历史。迁移时通过“设置 → 备份与恢复”单独保存历史，并保留原片，必要时重新关联。备份未加密。包内包含实验候选，默认仍使用稳定模型。源码分支与 GitHub Release 分开管理，本次提交不发布 Release。
+
+## 历史 v0.1.0 Windows CPU 包构建记录
+
+下文保留旧发布版的构建过程，仅用于查阅。`reference_run` 已封存，不再在其中创建新构建环境或输出。
 
 构建环境必须与训练环境隔离，使用 Windows x64 / Python 3.11。不要把含 CUDA 的训练环境整体打进发布包。
 

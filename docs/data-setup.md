@@ -1,5 +1,21 @@
 # 数据准备与加载
 
+## 12 月 27 日公开场景回归
+
+本机这次检查时没有找到下文 10 月的统一数据目录。已在约定的 `D:\datasets\faceguard` 下登记本轮 164 个来源组。当前根目录的 README、DATA_CATALOG.csv 和 DATA_CATALOG.json 只证明本轮文件在位，不据此推断旧数据的去向或恢复旧入口。
+
+| 位置键 | 内容 |
+| --- | --- |
+| `field_raw` | 140 张公开照片和 48 个视频。定位样照没有真假标签 |
+| `field_processed` | 16 张原图各 6 种受控变化，沿用原图来源组 |
+| `field_manifest` | local、photos、video、conditions 四份 JSONL。逐项记录来源、绝对路径、来源组和 SHA-256 |
+| `field_evaluation` | `manifest-index-bdbd38b906937bff.json` 固定本次四份清单的散列与分组计数 |
+| `field_provenance` | 数据卡、抽样依据、版本索引、标注 XML 和视频对应表等来源凭据 |
+
+已登记的本机资料可直接按[实验记录](EXPERIMENTS.md#field-20261227)复跑。本次从本地公开数据缓存读取 Community Forensics，以独立的 OpenCV Haar 正脸检测器预筛，查看缩略图后保留有可见人脸的场景。选择依据保留在 `field_provenance/community/screen.json` 的 choices 与候选散列。预筛依赖缓存原清单顺序，不宜按行号在另一个版本上重建。重验缓存可运行 `python scripts/verify_field_labels.py "<本机公开缓存根目录>"`，需要 pyarrow 及对应版本原始 Parquet。联网补充使用 `scripts/collect_field_photos.py` 和 `scripts/collect_field_video.py` 锁定的发布版本。已在位的文件无需重复下载。
+
+先运行 `python scripts/catalog_field_run.py` 只读检查四份清单、重复编号及内容、文件散列。需要更新统一总表时使用 `--apply`。本次资料仅用于本机非商用问题复查，勿把第三方人像、受控版本、SQLite 库或明细加入仓库。继续保留来源要求和未知项，未授予后续训练或独立评测权限。
+
 ## 统一数据入口（2026-10-31）
 
 项目采集数据的实体位置统一为 **`D:\datasets\faceguard`**。根目录 `README.md` 用于导航，`DATA_CATALOG.csv` / `DATA_CATALOG.json` 列出原材料及新增版本的来源、用途状态、文件量、实际位置与历史入口。最初整理 27 组材料，共迁入 220,782 个文件 / 44,818,277,130 字节，迁移前后逐文件 SHA-256、同卷文件身份与旧入口全部核对通过；此次迁移未改图片、标签或划分。后续裁脸与冻结清单作为独立条目追加，不覆盖原始材料，具体审计范围见下文。

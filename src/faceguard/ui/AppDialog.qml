@@ -8,6 +8,7 @@ Dialog {
     property string subtitle: ""
     property string confirmText: "完成"
     property string footerNote: ""
+    property bool closeEnabled: true
     parent: Overlay.overlay
     anchors.centerIn: parent
     modal: true; focus: true
@@ -36,7 +37,7 @@ Dialog {
                 Text { text: dialog.eyebrow; font.pixelSize: 10; font.letterSpacing: 1.5; color: "#8b784e" }
                 Text { Layout.fillWidth: true; text: dialog.title; elide: Text.ElideRight; font.pixelSize: 23; font.family: "SimSun"; font.bold: true; color: "#294d40" }
             }
-            AppButton { objectName: "dialogClose"; text: "×"; quiet: true; implicitWidth: 34; implicitHeight: 34; font.pixelSize: 22; Accessible.name: "关闭弹窗"; onClicked: dialog.reject() }
+            AppButton { objectName: "dialogClose"; enabled: dialog.closeEnabled; text: "×"; quiet: true; implicitWidth: 34; implicitHeight: 34; font.pixelSize: 22; Accessible.name: "关闭弹窗"; onClicked: dialog.reject() }
         }
         Text { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.leftMargin: 24; anchors.rightMargin: 24; anchors.bottomMargin: 15; visible: !!dialog.subtitle; text: dialog.subtitle; color: "#647b6d"; font.pixelSize: 13; wrapMode: Text.Wrap }
     }

@@ -7,6 +7,11 @@ from pathlib import Path
 DATA_ROOT = Path(os.environ.get('FACEGUARD_DATA_ROOT', 'D:/datasets/faceguard' if os.name == 'nt' else str(Path.home() / 'datasets/faceguard')))
 
 LOCATIONS = {
+    'field_raw': '01_raw/mixed/field-20261227',
+    'field_processed': '02_processed/regression/field-20261227',
+    'field_manifest': '03_manifests/field-20261227',
+    'field_evaluation': '04_evaluation/field-20261227',
+    'field_provenance': '05_provenance/field-20261227',
     'dff': '01_raw/generation/deepfakeface',
     'gan140k': '01_raw/generation/gan140k',
     'fairfacegen': '01_raw/generation/fairfacegen',

@@ -4,6 +4,10 @@ data/
 # Runtime and candidate model weights are versioned with the application.
 outputs/
 artifacts/
+# Private local history exports include media paths and review notes.
+*.fgbackup
+*.sqlite3
+*.sqlite3-*
 .vscode/
 *.pyc
 tools/download-FaceForensics.py

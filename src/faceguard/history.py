@@ -1,10 +1,18 @@
-"""Local history metadata. Imported media are never marked as detected."""
+"""Local history with independent detection batches, review notes and read state."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import json
 from uuid import uuid4
+
+
+def _now():
+    return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='microseconds')
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
 class HistoryStore:
@@ -20,12 +28,38 @@ class HistoryStore:
             columns = {row['name'] for row in database.execute('PRAGMA table_info(records)')}
             if 'result_json' not in columns:
                 database.execute('ALTER TABLE records ADD COLUMN result_json TEXT')
+            if 'favorite' not in columns:
+                database.execute('ALTER TABLE records ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0')
+            if 'category' not in columns:
+                database.execute("ALTER TABLE records ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            # records.result_json always holds the latest result, so existing readers
+            # still work. Only a successful retest moves its payload into the archive.
+            database.execute('''CREATE TABLE IF NOT EXISTS detection_batches (
+                batch_id TEXT PRIMARY KEY,
+                record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                batch_no INTEGER NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL,
+                archived_json TEXT, read_keys_json TEXT NOT NULL DEFAULT '[]',
+                UNIQUE(record_id, batch_no)
+            )''')
+            database.execute('''CREATE UNIQUE INDEX IF NOT EXISTS current_batch
+                ON detection_batches(record_id) WHERE archived_json IS NULL''')
+            database.execute('''CREATE TABLE IF NOT EXISTS review_notes (
+                batch_id TEXT NOT NULL REFERENCES detection_batches(batch_id) ON DELETE CASCADE,
+                id TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
+                payload_json TEXT NOT NULL, PRIMARY KEY(batch_id, id)
+            )''')
+            # Migrate legacy completed results in place, without parsing or changing them.
+            database.execute('''INSERT INTO detection_batches(batch_id, record_id, batch_no, created_at, status)
+                SELECT lower(hex(randomblob(16))), id, 1, created_at, status FROM records
+                WHERE result_json IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM detection_batches WHERE record_id = records.id)''')
 
     @contextmanager
     def connect(self):
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         try:
+            connection.execute('PRAGMA foreign_keys = ON')
             with connection:
                 yield connection
         finally:
@@ -34,28 +68,157 @@ class HistoryStore:
     def add(self, path, kind, metadata):
         path = Path(path).resolve()
         identifier = uuid4().hex
-        created = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='microseconds')
+        created = _now()
         with self.connect() as database:
             database.execute('INSERT INTO records (id, file_path, file_name, kind, metadata, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
                              (identifier, str(path), path.name, kind, metadata, created, 'pending'))
         return identifier
 
     def list(self):
+        """One row per batch, or one row for an import without a result."""
         with self.connect() as database:
-            records = [dict(row) for row in database.execute('SELECT id,file_path,file_name,kind,metadata,created_at,status FROM records ORDER BY created_at DESC, id DESC')]
+            records = [dict(row) for row in database.execute('''
+                SELECT r.id,r.file_path,r.file_name,r.kind,r.metadata,r.created_at,
+                    r.favorite,r.category,COALESCE(b.status,'') AS batch_status,
+                    CASE WHEN b.archived_json IS NULL THEN r.status ELSE b.status END AS status,
+                    COALESCE(b.batch_id,'') AS batch_id, COALESCE(b.batch_no,0) AS batch_no,
+                    COALESCE(b.created_at,r.created_at) AS batch_time
+                FROM records r LEFT JOIN detection_batches b ON b.record_id = r.id
+                ORDER BY batch_time DESC, batch_no DESC, r.id DESC''')]
+            summaries = {}
+            for note in database.execute('SELECT batch_id,id,status,title FROM review_notes ORDER BY batch_id,position'):
+                summaries.setdefault(note['batch_id'], []).append(
+                    dict(id=note['id'], status=note['status'], title=note['title']))
         for record in records:
-            record['display_time'] = datetime.fromisoformat(record['created_at']).strftime('%Y-%m-%d %H:%M:%S')
+            record['display_time'] = datetime.fromisoformat(record['batch_time']).strftime('%Y-%m-%d %H:%M:%S')
+            record['reviews'] = summaries.get(record['batch_id'], [])
         return records
 
-    def get(self, identifier):
+    def get(self, identifier, batch_id=''):
         with self.connect() as database:
-            row = database.execute('SELECT * FROM records WHERE id = ?', (identifier,)).fetchone()
-        return dict(row) if row else None
+            row = database.execute('''
+                SELECT r.id,r.file_path,r.file_name,r.kind,r.metadata,r.created_at,
+                    r.favorite,r.category,COALESCE(b.status,'') AS batch_status,
+                    COALESCE(b.created_at,r.created_at) AS batch_time,
+                    CASE WHEN b.archived_json IS NULL THEN r.status ELSE b.status END AS status,
+                    COALESCE(b.batch_id,'') AS batch_id, COALESCE(b.batch_no,0) AS batch_no,
+                    COALESCE(b.archived_json,r.result_json) AS result_json, b.read_keys_json
+                FROM records r LEFT JOIN detection_batches b ON b.record_id = r.id
+                WHERE r.id = ? AND (? = '' OR b.batch_id = ?) ORDER BY b.batch_no DESC LIMIT 1''',
+                (identifier, batch_id, batch_id)).fetchone()
+            if row is None:
+                return None
+            record = dict(row)
+            record['read_keys'] = json.loads(record.pop('read_keys_json') or '[]')
+            record['reviews'] = [json.loads(note[0]) for note in database.execute(
+                'SELECT payload_json FROM review_notes WHERE batch_id=? ORDER BY position', (row['batch_id'],))]
+            return record
 
-    def set_result(self, identifier, result=None, status='completed'):
-        payload = json.dumps(result, ensure_ascii=False, allow_nan=False) if result is not None else None
+    def set_favorite(self, identifier, favorite):
         with self.connect() as database:
-            database.execute('UPDATE records SET result_json=?, status=? WHERE id=?', (payload, status, identifier))
+            result = database.execute('UPDATE records SET favorite=? WHERE id=?',
+                                      (int(bool(favorite)), identifier))
+            return bool(result.rowcount)
+
+    def set_category(self, identifier, category):
+        if len(category.strip()) > 30 or any(c in '/\\<>' or not c.isprintable() for c in category):
+            raise ValueError('分类限 30 个字，请勿填写路径、尖括号或换行符。')
+        with self.connect() as database:
+            result = database.execute('UPDATE records SET category=? WHERE id=?', (category.strip(), identifier))
+            return bool(result.rowcount)
+
+    def set_result(self, identifier, result=None, status='completed', *, new_batch=False, batch_id=''):
+        """Persist a successful detection or update a cache in the specified batch."""
+        payload = _encode(result) if result is not None else None
+        with self.connect() as database:
+            if payload is None or status not in ('completed', 'partial'):
+                database.execute('UPDATE records SET status=? WHERE id=?', (status, identifier))
+                return ''
+            database.execute('BEGIN IMMEDIATE')
+            current = database.execute('''SELECT b.batch_id, b.batch_no FROM records r
+                LEFT JOIN detection_batches b ON b.record_id=r.id AND b.archived_json IS NULL
+                WHERE r.id=?''', (identifier,)).fetchone()
+            if current is None:
+                return ''
+            if not new_batch and batch_id and batch_id != current['batch_id']:
+                cursor = database.execute('''UPDATE detection_batches SET archived_json=?
+                    WHERE record_id=? AND batch_id=? AND archived_json IS NOT NULL''',
+                    (payload, identifier, batch_id))
+                return batch_id if cursor.rowcount else ''
+            if new_batch or not current['batch_id']:
+                if current['batch_id']:
+                    database.execute('''UPDATE detection_batches
+                        SET archived_json=(SELECT result_json FROM records WHERE id=?) WHERE batch_id=?''',
+                        (identifier, current['batch_id']))
+                batch_id = uuid4().hex
+                database.execute('''INSERT INTO detection_batches(batch_id,record_id,batch_no,created_at,status)
+                    VALUES(?,?,?,?,?)''', (batch_id, identifier, (current['batch_no'] or 0) + 1, _now(), status))
+                database.execute('UPDATE records SET result_json=?, status=? WHERE id=?', (payload, status, identifier))
+            else:
+                batch_id = current['batch_id']
+                database.execute('UPDATE records SET result_json=? WHERE id=?', (payload, identifier))
+            return batch_id
+
+    def set_reviews(self, identifier, batch_id, reviews):
+        """Replace only this batch's ordered notes. Undo uses the same transaction."""
+        rows = []
+        for i, note in enumerate(reviews):
+            if not isinstance(note.get('id'), str) or not note['id']:
+                raise ValueError('复核意见缺少编号。')
+            if note.get('status') not in ('pending', 'verified', 'insufficient'):
+                raise ValueError('复核意见状态无效。')
+            rows.append((batch_id, note['id'], i, note['status'], note.get('title') or '复核意见', _encode(note)))
+        with self.connect() as database:
+            database.execute('BEGIN IMMEDIATE')
+            if database.execute('SELECT 1 FROM detection_batches WHERE record_id=? AND batch_id=?',
+                                (identifier, batch_id)).fetchone() is None:
+                return False
+            database.execute('DELETE FROM review_notes WHERE batch_id=?', (batch_id,))
+            database.executemany('''INSERT INTO review_notes(batch_id,id,position,status,title,payload_json)
+                VALUES(?,?,?,?,?,?)''', rows)
+            return True
+
+    def set_read_keys(self, identifier, batch_id, keys):
+        keys = list(dict.fromkeys(keys))
+        if any(not isinstance(key, str) or not key for key in keys):
+            raise ValueError('视频已读标记无效。')
+        with self.connect() as database:
+            cursor = database.execute('UPDATE detection_batches SET read_keys_json=? WHERE record_id=? AND batch_id=?',
+                                      (_encode(keys), identifier, batch_id))
+            return bool(cursor.rowcount)
+
+    def case_entries(self):
+        """Read notes across batches without selecting original paths, predictions or maps."""
+        with self.connect() as database:
+            for row in database.execute('''
+                    SELECT r.id AS record_id, r.file_name, r.kind, b.batch_id, b.batch_no,
+                           DENSE_RANK() OVER (ORDER BY r.file_path COLLATE NOCASE) AS origin,
+                           b.created_at, n.payload_json
+                    FROM review_notes n JOIN detection_batches b ON n.batch_id=b.batch_id
+                    JOIN records r ON b.record_id=r.id
+                    ORDER BY b.created_at DESC, b.batch_no DESC, n.position DESC'''):
+                entry = dict(row)
+                note = json.loads(entry.pop('payload_json'))
+                note.pop('supplement', None)
+                yield entry, note
+
+    def update_case(self, identifier, batch_id, previous, metadata, status, reason):
+        """Patch one existing opinion atomically. Never reinsert a deleted entry."""
+        with self.connect() as database:
+            database.execute('BEGIN IMMEDIATE')
+            row = database.execute('''SELECT n.payload_json FROM review_notes n
+                JOIN detection_batches b ON n.batch_id=b.batch_id
+                WHERE b.record_id=? AND n.batch_id=? AND n.id=?''',
+                (identifier, batch_id, previous['id'])).fetchone()
+            if row is None:
+                raise ValueError('该记录已删除，请重新选择。')
+            note = json.loads(row['payload_json'])
+            if {k: v for k, v in note.items() if k != 'supplement'} != previous:
+                raise ValueError('复核意见已变化，请刷新后再保存。')
+            note.update(case=metadata, status=status, reason=reason, updated=_now())
+            database.execute('UPDATE review_notes SET status=?, payload_json=? WHERE batch_id=? AND id=?',
+                             (status, _encode(note), batch_id, note['id']))
+            return note
 
     def delete(self, identifier):
         with self.connect() as database:

@@ -2,7 +2,7 @@
 
 本指南用于在自己的 Windows 电脑上运行和修改 FaceGuard（慧眼辨伪）源码，以及准备后续模型训练环境。项目包含 AI 整脸生成与换脸 / 面部篡改检测，仓库名称统一为 `faceguard`。
 
-如果只需要体验照片、视频检测，直接下载 [Windows 免安装预览版](https://github.com/pocket996/faceguard/releases/tag/v0.1.0)，完整解压后运行 `FaceGuard.exe`，不需要完成下面的开发环境安装。
+如果已拿到本分支构建的 Windows CPU 便携包，请完整解压后运行 `FaceGuard.exe`，无需搭建开发环境。源码和模型随分支一起提供，便携包可按[构建说明](BUILD_RELEASE.md)在本机生成。GitHub 上的 v0.1.0 仅供查阅旧版流程。
 
 ## 1. 先确定安装哪一种环境
 
@@ -14,7 +14,7 @@
 
 CPU 和 GPU 使用相同的项目代码与通用依赖，主要区别是 PyTorch 安装包与计算设备。CPU 也可做小规模训练调试，但完整训练速度需要单独评估。
 
-**每个人都在自己的电脑上创建根目录 `.venv`。不要复制其他人的 `.venv` 文件夹，也不要把依赖安装到系统 Python。**
+**使用独立环境。** 已有 Miniforge `faceguard` 环境并装齐依赖时可直接使用，无需重复创建 `.venv`。双击 `run_app.cmd` 会优先使用本项目的 `.venv`，其次使用已激活的 `faceguard` 环境或从 PATH 上的 `conda.exe` 查找同一安装目录下的 `envs\faceguard`，最后回退至 `py -3`。自定义环境目录可直接用对应的 Python 执行 `run_app.py`。下面以新建本机 `.venv` 为例，请勿复制其他人的虚拟环境。
 
 ## 2. 安装三个基础工具
 
@@ -56,10 +56,10 @@ ffmpeg -version
 
 ## 3. 获取源码并创建主环境
 
-下面使用 `D:\faceguard` 举例，可以选择其他磁盘。当前安装指南及配套环境改动发布在 `codex/team-environment-setup` 分支，合并到 `main` 前请明确克隆该分支。先进入准备存放项目的父目录，再执行：
+下面使用 `D:\faceguard` 举例，可以选择其他磁盘。要获取这一版的工作台、检测报告、案例库与配套权重，请在准备存放项目的父目录运行以下命令。
 
 ```powershell
-git clone --branch codex/team-environment-setup https://github.com/pocket996/faceguard.git
+git clone --branch codex/faceguard-desktop-20261227 https://github.com/pocket996/faceguard.git
 cd faceguard
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe --version
