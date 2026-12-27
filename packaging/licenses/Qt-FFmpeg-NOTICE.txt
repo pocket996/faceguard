@@ -1,0 +1,35 @@
+谛听 · FaceGuard Windows x64 便携版
+Qt、Qt for Python 和 Qt Multimedia 使用的 FFmpeg
+
+Qt 6.8.3 与 Qt for Python 6.8.3
+Copyright (C) The Qt Company Ltd. and other contributors.
+
+程序使用 PySide6、PySide6_Essentials、PySide6_Addons 和 shiboken6 的
+Windows x64 发行包。Qt 动态库、QML 模块及多媒体插件由这些发行包提供。
+上述四个 Python 包的元数据列出的开源许可选项为
+LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only。
+同目录的 LGPL-3.0.txt 和 GPL-3.0.txt 提供 LGPL 第 3 版及其引用的
+GPL 第 3 版正文。各 Qt 模块及其第三方组件的适用条款请查阅相应版本的源码。
+
+Qt 源码归档
+https://download.qt.io/archive/qt/6.8/6.8.3/
+Qt for Python 源码
+https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.8.3
+
+Qt Multimedia 6.8.3 使用的 FFmpeg 7.1
+Copyright (C) 2000-2024 FFmpeg Project
+
+Qt 的 ffmpegmediaplugin.dll 使用以下动态库。每个库均标明采用
+GNU LGPL 第 2.1 版或更新版本。许可正文见 LGPL-2.1.txt。
+
+    avcodec-61.dll       61.19.100
+    avformat-61.dll      61.7.100
+    avutil-59.dll        59.39.100
+    swresample-5.dll      5.3.100
+    swscale-8.dll         8.3.100
+
+FFmpeg 7.1 上游源码
+https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+
+以上版本与说明仅对应 Qt 多媒体插件使用的 FFmpeg。
+OpenCV 的视频后端另随 opencv-python 提供，见该包的 LICENSE-3RD-PARTY.txt。

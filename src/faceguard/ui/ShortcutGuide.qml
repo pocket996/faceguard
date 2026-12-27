@@ -1,0 +1,35 @@
+import QtQuick
+import QtQuick.Layouts
+
+ColumnLayout {
+    spacing: 8
+    Text { text: "快捷操作"; color: "#294e41"; font.pixelSize: 19; font.bold: true }
+    Repeater {
+        model: [
+            ["Ctrl + O", "选择照片，可多选"],
+            ["Ctrl + Shift + O", "选择视频，可多选"],
+            ["Ctrl + B", "在工作台打开批量检测队列"],
+            ["Ctrl + R", "查看当前检测结果"],
+            ["Ctrl + H", "查看历史与对比批次"],
+            ["Ctrl + K", "查看案例与统计"],
+            ["Ctrl + F", "搜索历史，在案例库中搜索案例"],
+            ["Ctrl + ,", "打开设置"],
+            ["F1   /   Esc", "查看使用说明  /  关闭弹窗"]
+        ]
+        RowLayout {
+            required property var modelData
+            Layout.fillWidth: true; spacing: 17
+            Rectangle {
+                radius: 6; color: "#edf1e8"; border.color: "#dce4d7"
+                implicitWidth: 153; implicitHeight: 29
+                Text { anchors.centerIn: parent; font.pixelSize: 13; font.bold: true; text: modelData[0]; color: "#305748" }
+            }
+            Text { Layout.fillWidth: true; text: modelData[1]; font.pixelSize: 14; color: "#345448" }
+        }
+    }
+    Text {
+        text: "聚焦视频时间轴后，用左右键切换，上键跳至提示片段，下键跳至提示人脸。"
+        Layout.fillWidth: true; color: "#556c5e"; font.pixelSize: 12; wrapMode: Text.Wrap
+    }
+    Item { Layout.fillHeight: true }
+}
