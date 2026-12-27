@@ -381,7 +381,9 @@ class ReviewSession(QObject):
             if any(existing.get(k) != updated.get(k) for k in ('status', 'reason')):
                 patch.update(status=updated['status'], reason=updated['reason'])
             old = [dict(n, **patch) if n['id'] == key else n for n in old]
-            self._undo = (old, focus, frame, detail) if old != self._notes else None
+            # Undoing the creation would delete a later case edit, including permissions.
+            safe = old != self._notes and any(n['id'] == key for n in old)
+            self._undo = (old, focus, frame, detail) if safe else None
         self.listChanged.emit()
         self.changed.emit()
 
@@ -426,9 +428,11 @@ class ReviewSession(QObject):
         if not self._writable():
             return False
         try:
-            if not self.history.set_reviews(self._identifier, self._batch, updated):
+            if not self.history.set_reviews(self._identifier, self._batch, updated, expected=self._notes):
                 return self._tell('这条记录已被删除。')
-        except DB_ERRORS:
+        except ValueError as exc:
+            return self._tell(str(exc))
+        except (OSError, sqlite3.Error):
             return self._tell('复核记录写入失败，原有记录保持不变。')
         self._undo = (self._notes, self._focus, self._frame, self._selected) if undo else None
         self._notes = updated

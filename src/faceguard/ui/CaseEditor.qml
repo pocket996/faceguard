@@ -59,6 +59,7 @@ Rectangle {
             view.contentY = Math.min(view.contentHeight - view.height, y + field.height - view.height + 8)
     }
     onDirtyChanged: if (dirty) feedback = ""
+    onReviewingChanged: if (evidence) evidence.expanded = false
     Shortcut {
         enabled: editor.visible && editor.dirty && !editor.covered
         sequences: editor.reviewing ? ["Ctrl+S", "Ctrl+Return", "Ctrl+Enter"] : ["Ctrl+S"]
@@ -125,6 +126,7 @@ Rectangle {
                 width: scroll.availableWidth - 13
                 spacing: editor.compact ? 7 : 13
                 CaseEvidence {
+                    id: evidence
                     caseId: editor.record?.id || ""
                     // Keep the evidence field accessible alongside the picture on a small display.
                     maximumHeight: Math.max(128, scroll.availableHeight - reasonBox.height - (editor.compact ? 138 : 155))
@@ -229,7 +231,7 @@ Rectangle {
                 onClicked: editor.stale ? editor.reloadRequested() : editor.load(editor.record)
             }
             AppButton {
-                objectName: "caseSkip"; visible: editor.reviewing; enabled: !editor.dirty
+                objectName: "caseSkip"; visible: editor.reviewing; enabled: !editor.dirty && !editor.stale
                 text: "跳过"; implicitWidth: 72; implicitHeight: 38
                 onClicked: editor.skipRequested()
             }

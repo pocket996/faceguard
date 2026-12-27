@@ -15,6 +15,61 @@ def _encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
+def _prune_round(database):
+    """Keep missing entries for the summary while at least one original note survives."""
+    # Test the composite note key, not just the ID (which can recur in another batch).
+    return database.execute('''DELETE FROM review_round WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(actions_json) THEN actions_json ELSE '{}' END) AS item
+        JOIN review_notes AS note
+          ON note.batch_id = substr(item.key, 1, instr(item.key, '/') - 1)
+         AND note.id = substr(item.key, instr(item.key, '/') + 1)
+    )''').rowcount
+
+
+def _validate_round(state):
+    if not isinstance(state, dict):
+        raise ValueError('本轮复核进度格式无效。')
+    token, started = state.get('token'), state.get('started')
+    actions, current = state.get('actions'), state.get('current')
+    if (not isinstance(token, str) or not token.strip()
+            or not isinstance(started, str) or not started.strip()
+            or not isinstance(actions, dict) or not actions
+            or not isinstance(current, str) or (current and current not in actions)):
+        raise ValueError('本轮复核版本、时间或位置无效。')
+    for key, action in actions.items():
+        if (not isinstance(key, str) or not key.isprintable() or key.count('/') != 1
+                or not all(part.strip() for part in key.split('/')) or '\\' in key
+                or action not in (None, 'pending', 'verified', 'insufficient', 'skipped')):
+            raise ValueError('本轮复核编号或操作无效。')
+
+
+def _ordered_actions(pairs):
+    # A duplicate would otherwise silently replace a verdict while keeping its old position.
+    actions = dict(pairs)
+    if len(actions) != len(pairs):
+        raise ValueError('本轮复核编号重复。')
+    return actions
+
+
+def _write_round(database, state, expected_token):
+    """The caller holds a write transaction across this check and any opinion edit."""
+    row = database.execute('SELECT token FROM review_round WHERE singleton=1').fetchone()
+    if (row['token'] if row else '') != expected_token:
+        raise ValueError('本轮复核进度已变化，请刷新后再试。')
+    if state is None:
+        database.execute('DELETE FROM review_round')
+        return
+    _validate_round(state)
+    if state['token'] == expected_token:
+        raise ValueError('本轮复核进度未更新版本。')
+    # Persist only the explicit fields. Python's JSON encoder/decoder retain insertion order.
+    database.execute('''INSERT OR REPLACE INTO review_round
+        (singleton, token, actions_json, current, started) VALUES (1, ?, ?, ?, ?)''',
+        (state['token'], _encode(state['actions']), state['current'], state['started']))
+    if _prune_round(database):
+        raise ValueError('本轮关联的复核意见已全部删除，请刷新后再试。')
+
+
 class HistoryStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -47,6 +102,10 @@ class HistoryStore:
                 batch_id TEXT NOT NULL REFERENCES detection_batches(batch_id) ON DELETE CASCADE,
                 id TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
                 payload_json TEXT NOT NULL, PRIMARY KEY(batch_id, id)
+            )''')
+            database.execute('''CREATE TABLE IF NOT EXISTS review_round (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1), token TEXT NOT NULL,
+                actions_json TEXT NOT NULL, current TEXT NOT NULL, started TEXT NOT NULL
             )''')
             # Migrate legacy completed results in place, without parsing or changing them.
             database.execute('''INSERT INTO detection_batches(batch_id, record_id, batch_no, created_at, status)
@@ -159,8 +218,8 @@ class HistoryStore:
                 database.execute('UPDATE records SET result_json=? WHERE id=?', (payload, identifier))
             return batch_id
 
-    def set_reviews(self, identifier, batch_id, reviews):
-        """Replace only this batch's ordered notes. Undo uses the same transaction."""
+    def set_reviews(self, identifier, batch_id, reviews, *, expected=None):
+        """Replace one batch. Interactive edits and undo must match the snapshot read."""
         rows = []
         for i, note in enumerate(reviews):
             if not isinstance(note.get('id'), str) or not note['id']:
@@ -173,9 +232,17 @@ class HistoryStore:
             if database.execute('SELECT 1 FROM detection_batches WHERE record_id=? AND batch_id=?',
                                 (identifier, batch_id)).fetchone() is None:
                 return False
+            if expected is not None:
+                # Check inside the write transaction, including order, case permissions
+                # and supplements. An empty snapshot also guards against concurrent adds.
+                current = [json.loads(row[0]) for row in database.execute(
+                    'SELECT payload_json FROM review_notes WHERE batch_id=? ORDER BY position', (batch_id,))]
+                if current != list(expected):
+                    raise ValueError('本批次意见已变化。请先复制草稿，再从历史记录重新打开该批次。')
             database.execute('DELETE FROM review_notes WHERE batch_id=?', (batch_id,))
             database.executemany('''INSERT INTO review_notes(batch_id,id,position,status,title,payload_json)
                 VALUES(?,?,?,?,?,?)''', rows)
+            _prune_round(database)
             return True
 
     def set_read_keys(self, identifier, batch_id, keys):
@@ -216,7 +283,27 @@ class HistoryStore:
             raise ValueError('找不到原意见或文件版本。')
         return row['file_path'], json.loads(row['signature'])
 
-    def update_case(self, identifier, batch_id, previous, metadata, status, reason):
+    def load_round(self):
+        with self.connect() as database:
+            row = database.execute('''SELECT token, actions_json, current, started
+                FROM review_round WHERE singleton=1''').fetchone()
+        if row is None:
+            return None
+        try:
+            actions = json.loads(row['actions_json'], object_pairs_hook=_ordered_actions)
+        except (ValueError, TypeError, RecursionError):
+            raise ValueError('本轮复核进度已损坏，无法继续。') from None
+        state = dict(token=row['token'], actions=actions, current=row['current'], started=row['started'])
+        _validate_round(state)
+        return state
+
+    def store_round(self, state, expected_token):
+        """Compare and swap the sole local checkpoint, or remove it with state=None."""
+        with self.connect() as database:
+            database.execute('BEGIN IMMEDIATE')
+            _write_round(database, state, expected_token)
+
+    def update_case(self, identifier, batch_id, previous, metadata, status, reason, *, round_change=None):
         """Patch one existing opinion atomically. Never reinsert a deleted entry."""
         with self.connect() as database:
             database.execute('BEGIN IMMEDIATE')
@@ -232,12 +319,16 @@ class HistoryStore:
             note.update(case=metadata, status=status, reason=reason, updated=_now())
             database.execute('UPDATE review_notes SET status=?, payload_json=? WHERE batch_id=? AND id=?',
                              (status, _encode(note), batch_id, note['id']))
+            if round_change is not None:
+                _write_round(database, *round_change)
             return note
 
     def delete(self, identifier):
         with self.connect() as database:
             database.execute('DELETE FROM records WHERE id = ?', (identifier,))
+            _prune_round(database)
 
     def clear(self):
         with self.connect() as database:
             database.execute('DELETE FROM records')
+            database.execute('DELETE FROM review_round')

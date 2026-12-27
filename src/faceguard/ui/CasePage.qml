@@ -10,6 +10,8 @@ Item {
     signal openRequested(string recordId, string batchId, string noteId)
     readonly property var library: controller.cases
     readonly property var roundInfo: library.roundInfo
+    readonly property var savedRound: library.savedRound
+    readonly property bool resumable: !!savedRound.total
     readonly property bool reviewing: roundInfo.active
     readonly property var rows: reviewing ? roundInfo.rows : library.rows
     readonly property int pendingCount: rows.filter(r => r.status === "pending").length
@@ -35,6 +37,17 @@ Item {
     property string notice: ""
     property bool noticeError: false
     CaseBlind { id: blind }
+    CaseRoundReport {
+        id: report
+        onLocateRequested: function(index, code) {
+            const row = page.rows[index]
+            if (row && row.code === code) page.selectRow(row)
+            else {
+                page.noticeError = true
+                page.notice = "本轮清单已有变化，请重新打开报告。"
+            }
+        }
+    }
     onVisibleChanged: if (!visible && blind.visible) blind.close()
 
     function proceed(callback) {
@@ -49,11 +62,16 @@ Item {
         const index = row ? rows.findIndex(r => r.id === row.id) : -1
         if (index >= 0) caseList.positionViewAtIndex(index, ListView.Contain)
     }
+    function selectRow(row) {
+        updating = true
+        if (!reviewing || !row || library.positionRound(row.id)) pick(row)
+        updating = false
+    }
     function focusSearch() {
         if (!visible || blindActive || discard.visible) return
         if (reviewing) {
             noticeError = false
-            notice = "连续复核保留开始时的范围。结束本轮后可以重新搜索。"
+            notice = "连续复核保留开始时的范围。暂停返回后可以重新搜索。"
             return
         }
         if (dirty) {
@@ -76,6 +94,8 @@ Item {
         updating = true
         pending = null
         if (discard.visible) discard.close()
+        if (finish.visible) finish.close()
+        if (report.visible) report.close()
         if (blind.visible) blind.close()
         pick(null)
         analyzing = false
@@ -90,9 +110,9 @@ Item {
             updating = true
             library.refresh()
             const match = rows.find(row => noteId ? row.noteId === noteId : row.id === currentId)
-            pick(match || rows[0])
+            selectRow(match || rows.find(r => r.id === roundInfo.current) || rows[0])
             noticeError = false
-            notice = noteId && !match ? "这条意见不在本轮剩余案例中，结束本轮后可查看。" : ""
+            notice = noteId && !match ? "这条意见不在本轮剩余案例中，返回案例库后可查看。" : ""
             updating = false
             return
         }
@@ -138,22 +158,44 @@ Item {
         }
         filter()
     }
-    function startRound() {
+    function startRound(resume) {
         updating = true
-        if (library.startRound()) {
+        if (resume ? library.resumeRound() : library.startRound()) {
             analyzing = false
-            pick(rows[0])
+            pick(rows.find(r => r.id === roundInfo.current) || rows[0])
         }
         updating = false
     }
-    function finishRound() {
+    function reloadRound() {
+        updating = true
+        library.refresh()
+        if (library.readError) {
+            updating = false
+            return
+        }
+        library.pauseRound("")
+        if (resumable) startRound(true)
+        else {
+            pick(rows[0])
+            notice = "本轮已在其他窗口结束。"
+            noticeError = false
+        }
+        updating = false
+    }
+    function leaveRound(pause) {
         updating = true
         const summary = roundSummary
         const key = currentId
-        library.endRound()
-        pick(rows.find(row => row.id === key) || rows[0])
-        noticeError = false
-        notice = summary
+        const ok = pause ? library.pauseRound(key) : library.endRound()
+        if (ok) {
+            pick(rows.find(row => row.id === key) || rows[0])
+            noticeError = false
+            notice = pause ? "本轮已暂停，还剩 " + savedRound.remaining + " 条。"
+                + (controller.localData.temporary ? "退出临时模式后清空。" : "重新打开应用后可以继续。") : summary
+        } else {
+            noticeError = true
+            notice = library.message
+        }
         updating = false
     }
     function advance(fields) {
@@ -164,7 +206,8 @@ Item {
         const ok = skip ? library.skipRound(id) : library.save(id, fields, selectedRow.revision)
         if (ok) {
             const row = rows.find(r => r.id === id)
-            pick(row || rows[index] || rows[0])
+            pick(reviewing ? rows.find(r => r.id === roundInfo.current) || rows[0]
+                           : row || rows[index] || rows[0])
             noticeError = false
             notice = reviewing ? (skip ? "已跳过，原意见未改动。" : library.message)
                                : row ? "" : "已保存。原案例不再符合当前筛选条件。"
@@ -177,7 +220,7 @@ Item {
     }
     function browse(delta) {
         const row = rows[caseList.currentIndex + delta]
-        if (row) proceed(function() { page.pick(row) })
+        if (row) proceed(function() { page.selectRow(row) })
     }
     Connections {
         target: page.library
@@ -188,9 +231,20 @@ Item {
             }
         }
         function onChanged() {
-            if (page.visible && !page.updating && !page.dirty)
+            if (page.visible && !page.updating && !page.dirty && !page.library.roundConflict)
                 page.pick(page.rows.find(r => r.id === page.currentId) || page.rows[0])
         }
+    }
+    AppDialog {
+        id: finish
+        objectName: "caseRoundEndDialog"
+        width: 460; eyebrow: "连续复核"; title: "结束本轮复核？"
+        confirmText: "结束本轮"; standardButtons: Dialog.Cancel | Dialog.Ok
+        contentItem: Text {
+            text: "还剩 " + page.rows.length + " 条未处理。结束后保留已保存的意见，清除本轮进度。需要稍后继续，请取消并选择「暂停并返回」。"
+            color: "#355349"; font.pixelSize: 14; wrapMode: Text.Wrap; lineHeight: 1.4
+        }
+        onAccepted: page.leaveRound(false)
     }
     AppDialog {
         id: discard
@@ -221,21 +275,39 @@ Item {
                 Text {
                     objectName: "caseNotice"
                     Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
-                    text: page.notice || (page.reviewing ? "只处理开始时筛出的待核实意见。可随时结束，已保存的修改会保留。" :
+                    text: page.library.readError || (page.library.roundConflict ? "复核进度已在其他窗口更改或清除。请保留需要的草稿，再重新载入。" :
+                          page.notice || (page.reviewing ? (controller.localData.temporary
+                              ? "临时模式仅在本次使用中保留进度。"
+                              : "本机自动保存进度，可暂停后继续。未保存的草稿不会保留。") :
+                          page.resumable ? "上轮开始于 " + page.savedRound.started.slice(0,16).replace("T"," ")
+                              + "，还剩 " + page.savedRound.remaining + " / " + page.savedRound.total + " 条。" :
                           page.analyzing ? "点图表筛选左侧案例，再点一条意见查看原批次。" :
-                          "按人工复核意见整理问题，追溯到原检测批次和画面。")
-                    color: page.notice && page.noticeError ? "#963d24" : "#536d60"; font.pixelSize: 13
+                          "按人工复核意见整理问题，追溯到原检测批次和画面。"))
+                    color: page.library.readError || page.library.roundConflict || (page.notice && page.noticeError) ? "#963d24" : "#536d60"; font.pixelSize: 13
                     ToolTip.visible: truncated && noteHover.hovered; ToolTip.text: text
                     HoverHandler { id: noteHover }
                 }
             }
             AppButton {
-                objectName: "caseRoundStart"; visible: !page.reviewing
+                visible: !page.reviewing && !!page.library.readError
+                text: "重新载入"; implicitHeight: 39; primary: true; enabled: !page.dirty
+                onClicked: page.library.refresh()
+            }
+            AppButton {
+                objectName: "caseRoundStart"; visible: !page.reviewing && !page.resumable && !page.library.readError
                 implicitHeight: 39; text: "连续复核  ·  " + page.pendingCount
                 enabled: page.pendingCount > 0 && !page.dirty && !controller.busy
                 ToolTip.visible: hovered; ToolTip.delay: 400
                 ToolTip.text: "逐条查看当前筛选中的待核实意见，保存或跳过后进入下一条。"
-                onClicked: page.startRound()
+                onClicked: page.startRound(false)
+            }
+            AppButton {
+                objectName: "caseRoundResume"; visible: page.resumable
+                implicitHeight: 39; primary: true; enabled: !page.dirty && !controller.busy
+                text: page.savedRound.remaining ? "继续复核  ·  " + page.savedRound.remaining : "查看上轮结果"
+                ToolTip.visible: hovered; ToolTip.delay: 400
+                ToolTip.text: "恢复上轮的范围和进度，不受当前筛选影响。结束上轮后可开始新一轮。"
+                onClicked: page.startRound(true)
             }
             AppButton {
                 objectName: "caseStatsToggle"; implicitHeight: 39
@@ -271,9 +343,22 @@ Item {
                 onClicked: page.library.exportCsv()
             }
             AppButton {
-                objectName: "caseBack"; text: page.reviewing ? "返回案例库" : "返回"; implicitHeight: 39; primary: true
+                objectName: "caseRoundExport"; visible: page.reviewing && !page.library.roundConflict
+                text: "本轮报告"; implicitHeight: 39; enabled: !page.dirty
+                onClicked: if (page.library.prepareRoundReport()) report.open()
+            }
+            AppButton {
+                objectName: "caseRoundFinish"; visible: page.reviewing && page.rows.length && !page.library.roundConflict
+                text: "结束本轮"; implicitHeight: 39; enabled: !page.dirty
+                onClicked: finish.open()
+            }
+            AppButton {
+                objectName: "caseBack"; implicitHeight: 39; primary: !page.resumable
+                text: page.library.roundConflict ? "重新载入" : !page.reviewing ? "返回"
+                      : page.rows.length ? "暂停并返回" : "完成并返回"
                 onClicked: page.proceed(function() {
-                    if (page.reviewing) page.finishRound()
+                    if (page.library.roundConflict) page.reloadRound()
+                    else if (page.reviewing) page.leaveRound(page.rows.length > 0)
                     else page.backRequested()
                 })
             }
@@ -425,7 +510,7 @@ Item {
                                 caseList.forceActiveFocus()
                                 const target = modelData
                                 if (!selected || page.analyzing) page.proceed(function() {
-                                    page.pick(target)
+                                    page.selectRow(target)
                                     page.analyzing = false
                                 })
                             }
@@ -472,11 +557,12 @@ Item {
                 sourceComponent: CaseEditor {
                     reviewing: page.reviewing
                     lastInRound: page.rows.length === 1
-                    stale: page.stale
+                    stale: page.stale || page.library.roundConflict
                     onSaveRequested: fields => page.advance(fields)
                     onSkipRequested: page.advance(null)
                     onReloadRequested: page.proceed(function() {
-                        page.pick(page.rows.find(r => r.id === page.currentId) || page.rows[0])
+                        if (page.library.roundConflict) page.reloadRound()
+                        else page.pick(page.rows.find(r => r.id === page.currentId) || page.rows[0])
                     })
                     onOriginRequested: page.proceed(function() {
                         const row = page.selectedRow
@@ -503,7 +589,7 @@ Item {
                     Text {
                         width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.5
                         objectName: "caseRoundSummary"
-                        text: page.reviewing ? page.roundSummary + "\n返回案例库后可再次筛选待核实意见。" :
+                        text: page.reviewing ? page.roundSummary + "\n可先导出「本轮报告」。完成并返回后会清除本轮进度。" :
                               page.rows.length ? "从左侧清单选取案例，或打开统计分析。" :
                               page.library.total ? "换个关键词，或放宽左侧的筛选条件。" :
                               "检测后进入「人工复核」，选择人脸记录意见，或标出漏检位置。保存后就能在这里整理依据和来源。"

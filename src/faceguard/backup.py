@@ -487,6 +487,8 @@ def restore_backup(history, path, expected_sha256):
             safety = Path(history.path).absolute().with_name(
                 f'before-restore-{stamp}-{uuid4().hex[:12]}.fgbackup')
             _snapshot(database, safety)
+            # A checkpoint belongs only to the local history, even if restored IDs match.
+            database.execute('DELETE FROM review_round')
             for table in reversed(_TABLES):
                 database.execute(f'DELETE FROM {table}')
             restored = _read(stream, database)

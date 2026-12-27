@@ -517,6 +517,7 @@ class AppController(QObject):
         self._preflight.shutdown()
         self._report.shutdown()
         self._cases.preview.shutdown()
+        self._cases.roundReport.shutdown()
         self._review.shutdown()
         self._live_faces.shutdown()
         self._photo_preview.shutdown()

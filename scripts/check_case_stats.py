@@ -68,7 +68,7 @@ def seed_round(history, root):
     return path
 
 
-def exercise(window, controller, root):
+def controls(window):
     def items(name):
         return list(visible(window.contentItem(), name))
 
@@ -88,6 +88,11 @@ def exercise(window, controller, root):
         QTest.qWait(160)
         assert window.grabWindow().save(str(OUTPUT / (name + '.png')))
 
+    return items, item, click, snap
+
+
+def exercise(window, controller, root):
+    items, item, click, snap = controls(window)
     library = controller.cases
     QTest.qWait(280)
     click('casesEntry')
@@ -225,7 +230,7 @@ def exercise(window, controller, root):
     assert not library.roundInfo['active'] and not page.property('currentId') and library.preview.url.isEmpty()
 
 
-def main():
+def run_window(root, prepare, scenario):
     warnings = []
     qInstallMessageHandler(lambda _, context, text: warnings.append(text) if 'Case' in text or 'Main.qml' in text else None)
     app = QApplication([])
@@ -236,33 +241,36 @@ def main():
     app.setFont(QFont('Microsoft YaHei UI', 10))
     QQuickStyle.setStyle('Basic')
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        settings = QSettings(str(root / 'prefs.ini'), QSettings.Format.IniFormat)
-        settings.setValue('reducedMotion', True)
-        controller = AppController(settings, history_path=root / 'synthetic.sqlite3')
-        engine = QQmlApplicationEngine()
-        try:
-            seed(controller.history, root)
+    settings = QSettings(str(root / 'prefs.ini'), QSettings.Format.IniFormat)
+    settings.setValue('reducedMotion', True)
+    controller = AppController(settings, history_path=root / 'synthetic.sqlite3')
+    engine = QQmlApplicationEngine()
+    try:
+        if prepare:
+            prepare(controller.history, root)
             controller.cases.refresh()
-            engine.rootContext().setContextProperty('controller', controller)
-            engine.load(QUrl.fromLocalFile(str(UI_DIRECTORY / 'Main.qml')))
-            assert engine.rootObjects(), warnings
-            controller.window = engine.rootObjects()[0]
-            try:
-                exercise(controller.window, controller, root)
-            except Exception:
-                if warnings:
-                    print(warnings, file=sys.stderr)
-                raise
-            assert not warnings, warnings
-        finally:
-            controller.shutdown()
-            if controller.window:
-                controller.window.close()
-            engine.deleteLater()
-            QTest.qWait(200)
+        engine.rootContext().setContextProperty('controller', controller)
+        engine.load(QUrl.fromLocalFile(str(UI_DIRECTORY / 'Main.qml')))
+        assert engine.rootObjects(), warnings
+        controller.window = engine.rootObjects()[0]
+        scenario(controller.window, controller, root)
+        assert not warnings, warnings
+    except Exception:
+        if warnings:
+            print(warnings, file=sys.stderr)
+        raise
+    finally:
+        controller.shutdown()
+        if controller.window:
+            controller.window.close()
+        engine.deleteLater()
+        QTest.qWait(200)
     app.quit()
+
+
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        run_window(Path(folder), seed, exercise)
     print(json.dumps(dict(passed=True, synthetic=True, opinions=60, files=24, families=8, round_opinions=3)))
 
 

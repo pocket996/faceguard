@@ -21,6 +21,7 @@ Window {
     property string caseOrigin: "workspace"
     property string reportOrigin: "results"
     readonly property bool working: controller.review.busy || controller.report.busy || controller.localData.busy
+                                    || controller.cases.roundReport.busy
     function visitCases(noteId) {
         if (working || controller.busy || activePage === "cases") return
         caseOrigin = activePage

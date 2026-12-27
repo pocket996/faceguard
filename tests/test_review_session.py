@@ -124,6 +124,67 @@ class ReviewSessionTests(unittest.TestCase):
         self.assertTrue(session.updateNote(key, 'insufficient', '原片暂缺'))
         self.assertEqual(self.controller.history.get(self.record)['reviews'][0]['status'], 'insufficient')
 
+    def test_stale_review_cannot_overwrite_a_round_edit_or_its_permissions(self):
+        self.load_photo()
+        session = self.session
+        self.assertTrue(session.enter(0))
+        self.assertTrue(session.saveNote('疑似误报', 'pending', '第一条', {}, -1, -1))
+        first = session.focusId
+        self.assertTrue(session.saveNote('不确定', 'pending', '第二条', {}, -1, -1))
+        second = session.focusId
+        self.assertTrue(session.canUndo)
+        other = AppController(self.settings)
+        self.addCleanup(other.shutdown)
+        self.assertTrue(other.cases.startRound())
+        self.assertTrue(other.cases.save(self.batch + '/' + first,
+                                         dict(status='verified', reason='已比对原片', allowEval=True)))
+        saved = other.history.get(self.record, self.batch)['reviews']
+        checkpoint = other.history.load_round()
+        self.assertTrue(saved[0]['case']['allowEval'])
+        for operation in (lambda: session.updateNote(second, 'verified', '旧窗口'),
+                          session.removeNote, session.undo,
+                          lambda: session.saveNote('不确定', 'pending', '草稿', {}, -1, -1)):
+            operation()
+            self.assertTrue(session.error)
+            self.assertIn('重新打开', session.message)
+            self.assertEqual(session.focusId, second)
+            self.assertEqual(self.controller.history.get(self.record, self.batch)['reviews'], saved)
+            self.assertEqual(self.controller.history.load_round(), checkpoint)
+        self.assertTrue(self.controller.reopenBatch(self.record, self.batch, second))
+        self.assertTrue(session.updateNote(second, 'insufficient', '新窗口确认原片缺失'))
+        fresh = self.controller.history.get(self.record, self.batch)['reviews']
+        self.assertEqual(fresh[0], saved[0])
+        self.assertEqual(fresh[1]['status'], 'insufficient')
+
+    def test_empty_snapshot_and_remote_deletion_are_both_checked(self):
+        self.load_photo()
+        self.assertTrue(self.session.enter(0))
+        other = AppController(self.settings)
+        self.addCleanup(other.shutdown)
+        self.assertTrue(other.reopenBatch(self.record, self.batch, ''))
+        self.assertTrue(other.review.enter(0))
+        self.assertTrue(self.session.saveNote('不确定', 'pending', '先保存的意见', {}, -1, -1))
+        first = self.session.focusId
+        self.assertFalse(other.review.saveNote('无异议', 'pending', '', {}, -1, -1))
+        self.assertIn('重新打开', other.review.message)
+        self.assertEqual([row['id'] for row in other.history.get(self.record)['reviews']], [first])
+        self.assertTrue(other.reopenBatch(self.record, self.batch, first))
+        self.session.removeNote()
+        self.assertFalse(other.review.updateNote(first, 'insufficient', '已删除的意见'))
+        self.assertIn('重新打开', other.review.message)
+        self.assertEqual(other.history.get(self.record)['reviews'], [])
+
+    def test_undo_creation_cannot_erase_a_later_case_edit(self):
+        self.load_photo()
+        self.assertTrue(self.session.enter(0))
+        self.assertTrue(self.session.saveNote('不确定', 'pending', '', {}, -1, -1))
+        key = self.batch + '/' + self.session.focusId
+        self.assertTrue(self.session.canUndo)
+        self.assertTrue(self.controller.cases.save(key, dict(allowEval=True)))
+        self.assertFalse(self.session.canUndo)
+        self.session.undo()
+        self.assertTrue(self.controller.history.get(self.record)['reviews'][0]['case']['allowEval'])
+
     def test_retest_reopens_exact_batch_and_opinion_after_restart(self):
         original = self.load_photo()
         session = self.session

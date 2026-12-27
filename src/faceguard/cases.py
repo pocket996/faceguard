@@ -9,12 +9,15 @@ from pathlib import Path
 import re
 import sqlite3
 import unicodedata
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QIODevice, QSaveFile, QUrl
 from PySide6.QtWidgets import QFileDialog
 
+from . import round_progress
 from .case_preview import CasePreview
 from .data_locations import resolve_data_path
+from .round_export import RoundExport
 
 
 LABELS = {
@@ -239,7 +242,9 @@ class CaseLibrary(QObject):
         self._families, self._eligible, self._queue = {}, [], []
         self._origins, self._tags, self._codes = {}, {}, {}
         self._stats = None
-        self._round = {}
+        self._round = self._checkpoint = None
+        self._read_error = ''
+        self._export = RoundExport(self)
         self._preview = CasePreview(self)
         self._preview_key = ''
         self._step, self._url, self._kind = 0, QUrl(), ''
@@ -249,9 +254,11 @@ class CaseLibrary(QObject):
 
     rows = Property('QVariantList', lambda self: self._rows, notify=changed)
     preview = Property(QObject, lambda self: self._preview, constant=True)
+    roundReport = Property(QObject, lambda self: self._export, constant=True)
     total = Property(int, lambda self: len(self._all), notify=changed)
     message = Property(str, lambda self: self._message, notify=feedbackChanged)
     error = Property(bool, lambda self: self._error, notify=feedbackChanged)
+    readError = Property(str, lambda self: self._read_error, notify=changed)
     blindCount = Property(int, lambda s: len(s._eligible), notify=changed)
     blindTotal = Property(int, lambda s: len(s._queue), notify=blindChanged)
     blindIndex = Property(int, lambda s: s._step + 1 if s._queue else 0, notify=blindChanged)
@@ -276,7 +283,12 @@ class CaseLibrary(QObject):
 
     @Slot()
     def refresh(self):
+        self._load_cases()
+
+    def _load_cases(self):
         rows, notes = {}, {}
+        error = ''
+        checkpoint = None
         try:
             for entry, note in self.history.case_entries():
                 row = _row(entry, note)
@@ -284,8 +296,25 @@ class CaseLibrary(QObject):
             origins = {key: row['_origin'] for key, row in rows.items()}
             families = _flag_groups(rows.values())
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            rows, notes, families, origins = {}, {}, {}, {}
-            self._tell('案例读取失败，请检查本机历史记录。')
+            error = '案例读取失败，请检查本机历史记录后重新载入。'
+            # Keep an active round read-only until both reads succeed. A store
+            # switch calls resetView first, so it never inherits these rows.
+            if self._round:
+                rows, notes, families, origins = self._all, self._notes, self._families, self._origins
+            else:
+                rows, notes, families, origins = {}, {}, {}, {}
+        else:
+            try:
+                checkpoint = self.history.load_round()
+            except (OSError, ValueError, sqlite3.Error):
+                error = '本轮进度读取失败，请检查本机历史记录后重新载入。'
+        progress_changed = checkpoint != self._checkpoint or error != self._read_error
+        previous_error, self._read_error = self._read_error, error
+        self._checkpoint = checkpoint
+        if error:
+            self._tell(error)
+        elif previous_error and self._message == previous_error:
+            self._tell('', False)
         if self._preview_key and self._preview_key not in notes:
             self.clearPreview()
         self._notes = notes
@@ -294,6 +323,9 @@ class CaseLibrary(QObject):
             self._tags = {key: _scene_tags(row['scene']) for key, row in rows.items()}
             self._codes = _family_codes(rows.values(), families)
             self._filter()
+        elif progress_changed:
+            self.changed.emit()
+        return not error
 
     def _filter(self):
         self._stats = None
@@ -324,67 +356,137 @@ class CaseLibrary(QObject):
     def resetView(self):
         """Reset transient state on a store switch without opening any database."""
         self.clearPreview()
-        self._round.clear()
+        self._round = None
+        self._export.clear()
         self.stopBlind()
         self._tell('', False)
         self.setFilters({})
 
     @Property('QVariantMap', notify=changed)
     def roundInfo(self):
-        """Keep the starting order even when saving changes the active filter."""
-        info = dict(active=bool(self._round), total=len(self._round), rows=[],
-                    verified=0, insufficient=0, pending=0, skipped=0, unavailable=0)
-        for key, action in self._round.items():
-            row = self._all.get(key)
-            if action:
-                info[action] += 1
-            elif row and row['status'] == 'pending':
-                info['rows'].append(row)
-            else:
-                info['unavailable'] += 1
-        return info
+        return round_progress.summary(self._round, self._all)
+
+    @Property('QVariantMap', notify=changed)
+    def savedRound(self):
+        state = self._checkpoint
+        if not state or self._round:
+            return {}
+        actions = state['actions']
+        return dict(total=len(actions), started=state['started'],
+                    remaining=len(round_progress.remaining(actions, self._all)))
+
+    @Property(bool, notify=changed)
+    def roundConflict(self):
+        return bool(self._round and self._round != self._checkpoint)
+
+    def _store_round(self, state):
+        if self._read_error:
+            return self._tell(self._read_error)
+        try:
+            self.history.store_round(state, self._round['token'] if self._round else '')
+        except ValueError as exc:
+            self.refresh()
+            return self._tell(str(exc))
+        except (OSError, sqlite3.Error):
+            return self._tell('复核进度写入失败，原进度已保留。')
+        self._round = self._checkpoint = state
+        self.changed.emit()
+        return True
 
     @Slot(result=bool)
     def startRound(self):
-        if self._queue or self._round:
+        if self._queue or self._round or not self._load_cases():
             return False
-        self.refresh()
-        self._round = dict.fromkeys(r['id'] for r in self._rows if r['status'] == 'pending')
-        if not self._round:
+        if self._checkpoint:
+            return self._tell('请先继续上轮复核，结束后可开始新一轮。')
+        state = round_progress.start(self._rows)
+        if not state:
             return self._tell('当前筛选没有待核实的意见。')
+        return self._store_round(state) and self._tell('', False)
+
+    @Slot(result=bool)
+    def resumeRound(self):
+        if self._queue or self._round or not self._load_cases():
+            return False
+        if not self._checkpoint:
+            return self._tell('没有可继续的复核进度。')
+        self._round = self._checkpoint
         self.changed.emit()
         return self._tell('', False)
 
-    @Slot()
-    def endRound(self):
-        self._round.clear()
+    @Slot(str, result=bool)
+    def positionRound(self, key):
+        if not self._outstanding(key) or self.roundConflict:
+            return self._tell('复核进度已变化，请重新载入。')
+        if self._round['current'] == key:
+            return True
+        return self._store_round(dict(self._round, current=key, token=uuid4().hex))
+
+    @Slot(str, result=bool)
+    def pauseRound(self, key):
+        if not self._round:
+            return False
+        if key and not self.positionRound(key):
+            return False
+        self._round = None
+        self.clearPreview()
         self.changed.emit()
+        return self._tell('', False)
+
+    @Slot(result=bool)
+    def endRound(self):
+        if not self._round or not self._store_round(None):
+            return False
+        self.clearPreview()
+        return self._tell('', False)
+
+    def roundReportRows(self):
+        """Safe export projection. Free text, source information and paths stay in the library."""
+        rows = []
+        if self._round and not self._read_error:
+            for key, action in self._round['actions'].items():
+                row = self._all.get(key, {})
+                rows.append(dict(code=case_code(key.split('/', 1)[1]), kindLabel=row.get('kindLabel', ''),
+                                 taskLabel=row.get('taskLabel', ''), issueLabel=row.get('issueLabel', ''),
+                                 action=round_progress.outcome(action, row)))
+        return rows
+
+    @Slot(result=bool)
+    def prepareRoundReport(self):
+        if not self._round or not self._load_cases():
+            return False
+        if self.roundConflict:
+            return self._tell('复核进度已变化，请重新载入后导出。')
+        return self._export.prepare(self.roundReportRows(), self._round['started'])
 
     @Slot(result=bool)
     def revisitSkipped(self):
-        self.refresh()
-        skipped = [key for key, action in self._round.items()
+        if not self._round or not self._load_cases():
+            return False
+        actions = self._round['actions'].copy()
+        skipped = [key for key, action in actions.items()
                    if action == 'skipped' and self._all.get(key, {}).get('status') == 'pending']
         if not skipped:
             return self._tell('跳过的意见已移除或状态有变。')
-        self._round.update(dict.fromkeys(skipped))
-        self.changed.emit()
-        return self._tell('', False)
+        actions.update(dict.fromkeys(skipped))
+        state = dict(self._round, actions=actions, current=skipped[0], token=uuid4().hex)
+        return self._store_round(state) and self._tell('', False)
 
     def _outstanding(self, key):
-        return self._round.get(key, '') is None and self._all.get(key, {}).get('status') == 'pending'
+        return bool(self._round and self._round['actions'].get(key, '') is None
+                    and self._all.get(key, {}).get('status') == 'pending')
 
     @Slot(str, result=bool)
     def skipRound(self, key):
         if not self._outstanding(key):
             return self._tell('该意见已不在本轮待核实列表中。')
-        self._round[key] = 'skipped'
-        self.changed.emit()
-        return True
+        return self._store_round(round_progress.advance(self._round, self._all, key, 'skipped'))
 
     @Slot(str, 'QVariantMap', result=bool)
     @Slot(str, 'QVariantMap', str, result=bool)
     def save(self, key, edits, revision=None):
+        if self._round and self._read_error:
+            return self._tell(self._read_error)
         if self._round and not self._outstanding(key):
             return self._tell('该意见已不在本轮待核实列表中。')
         row = self._all.get(key)
@@ -413,21 +515,23 @@ class CaseLibrary(QObject):
         metadata = {**self._notes[key].get('case', {}), **values}
         if not self._persist(row, metadata, status, reason):
             return False
-        if self._round:
-            self._round[key] = status
-            self.changed.emit()
         return self._tell('已保存。' + self._all.get(key, {}).get('warning', ''), False)
 
     def _persist(self, row, values, status, reason):
         key = row['id']
+        change = None
+        if self._round:
+            change = (round_progress.advance(self._round, self._all, key, status), self._round['token'])
         try:
             note = self.history.update_case(row['recordId'], row['batchId'], self._notes[key],
-                                            values, status, reason)
+                                            values, status, reason, round_change=change)
         except ValueError as error:
             self.refresh()
             return self._tell(str(error))
         except (OSError, sqlite3.Error):
             return self._tell('案例写入失败，原有意见保持不变。')
+        if change:
+            self._round = self._checkpoint = change[0]
         self.review.apply_case_edit(row['recordId'], row['batchId'], note)
         self.stored.emit()
         # The desktop controller normally refreshes us through historyChanged.

@@ -297,6 +297,10 @@ def main():
             click(window.findChild(QQuickItem, 'drawFace'))
             assert window.findChild(QQuickItem, 'reviewCanvas').property('drawing')
             capture('02-no-face-review')
+            # Qt resolves window shortcuts against the active native window.
+            if not window.isActive():
+                window.requestActivate()
+                wait(window.isActive, timeout=5)
             QTest.keyClick(window, Qt.Key_Escape)
             wait(lambda: not window.findChild(QQuickItem, 'reviewCanvas').property('drawing'))
             click(window.findChild(QQuickItem, 'reviewToWorkspace'))

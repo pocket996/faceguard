@@ -206,7 +206,7 @@ class LocalData(QObject):
     def ready(self):
         app = self.app
         if (self.busy or self._closing or app.busy or app.review.busy or app.report.busy
-                or app.detailBusy or app._preview_workers or app.review.decoding):
+                or app.cases.roundReport.busy or app.detailBusy or app._preview_workers or app.review.decoding):
             return self._tell('请等当前检测、预览或保存结束后再操作。', True)
         return True
 
