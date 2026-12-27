@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from faceguard.detection import DetailPreviewWorker
 from faceguard.inference import video_analysis
 from faceguard.inference.inference_control import InferenceCancelled
-from faceguard.video_decode import frame_count, read_frame, sparse_capture
+from faceguard.video_decode import frame_count, read_frame, read_sample, sparse_capture
 
 
 class VideoDecodeTests(unittest.TestCase):
@@ -95,6 +95,37 @@ class VideoDecodeTests(unittest.TestCase):
         self.assertEqual(results[0][1], results[1][1])
         self.assertEqual(results[1][0], '')
 
+    def test_nearby_forward_advance_matches_independent_seeks_in_both_phases(self):
+        self.fixture(62)
+        cap = sparse_capture(self.path)
+        baseline = sparse_capture(self.path)
+        try:
+            previous = None
+            for i in [0, 1, 4, 16, 29, 39, 61, 3, 5, 12, 14, 15, 52]:
+                np.testing.assert_array_equal(read_sample(cap, i, previous), read_frame(baseline, i))
+                previous = i
+        finally:
+            cap.release()
+            baseline.release()
+
+    def test_short_hop_checks_position_and_falls_back_after_failure(self):
+        image = np.ones((4, 4, 3), dtype=np.uint8)
+        cap = Mock()
+        cap.read.return_value = True, image
+        cap.get.side_effect = [4, 7]
+        self.assertIs(read_sample(cap, 6, 3), image)
+        self.assertEqual(cap.grab.call_count, 2)
+        cap.set.assert_not_called()
+        for positions, success in [([4, 6, 7], True), ([4, 7], False), ([8, 7], True)]:
+            cap.reset_mock()
+            cap.grab.return_value = success
+            cap.get.side_effect = positions
+            self.assertIs(read_sample(cap, 6, 3), image)
+            cap.set.assert_called_once_with(cv2.CAP_PROP_POS_FRAMES, 6)
+        cap.get.side_effect = [4, 4, 4]
+        with self.assertRaises(ValueError):
+            read_sample(cap, 4, 3)
+
     def test_cancel_during_decode_releases_handle_without_writing_or_publishing(self):
         worker = DetailPreviewWorker('file.avi', dict(frame_index=2), self.folder/'a.png', frame_only=True)
         events = []
@@ -129,7 +160,8 @@ class VideoDecodeTests(unittest.TestCase):
                 result = video_analysis.analyze_video(predictor, self.path, lambda *s: events.append(s))
             return result, events
 
-        with patch.object(video_analysis, 'sparse_capture', side_effect=lambda p: cv2.VideoCapture(str(p))):
+        with patch.object(video_analysis, 'sparse_capture', side_effect=lambda p: cv2.VideoCapture(str(p))), \
+                patch.object(video_analysis, 'read_sample', side_effect=lambda cap, i, _: read_frame(cap, i)):
             baseline = inspect()
         self.assertGreater(baseline[0]['refined_frames'], 0)
         self.assertEqual(inspect(), baseline)

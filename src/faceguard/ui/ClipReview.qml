@@ -26,6 +26,10 @@ AppDialog {
     property string errorText: ""
     property bool ready: false
     property bool atEnd: false
+    property real playbackRate: 1
+    property bool loopClip: false
+    property bool playRequested: false
+    readonly property bool compact: width < 820
     property MediaPlayer player: null
     readonly property bool playing: ready && player && player.playbackState === MediaPlayer.PlayingState
     readonly property int currentMs: atEnd ? endMs : ready && player
@@ -41,6 +45,8 @@ AppDialog {
     }
 
     function releasePlayer() {
+        repeatClip.stop()
+        playRequested = false
         ready = false
         const old = player
         player = null
@@ -91,30 +97,61 @@ AppDialog {
     }
 
     function seek(ms, resume) {
-        if (!ready) return
+        if (!ready || !player) return
+        repeatClip.stop()
+        playRequested = false
         const target = Math.max(startMs, Math.min(endMs, Math.round(ms)))
         atEnd = target === endMs
-        player.pause()
+        // Calling pause() on a player already stopped at EOF briefly seeks to zero.
+        if (player.mediaStatus !== MediaPlayer.EndOfMedia) player.pause()
         player.position = Math.min(target, player.duration - 1)
-        if (resume && !atEnd) player.play()
+        playRequested = resume && !atEnd
+        if (playRequested) player.play()
     }
 
     function finish() {
-        if (!ready || atEnd) return
+        if (!ready || atEnd || !playRequested) return
         atEnd = true
+        if (playing) player.pause()
+        if (loopClip) repeatClip.restart()
+        else {
+            playRequested = false
+            if (player.position > endMs) player.position = endMs
+        }
+    }
+
+    function pausePlayback() {
+        repeatClip.stop()
+        playRequested = false
         if (playing) player.pause()
     }
 
     function togglePlayback() {
         if (!ready) return
-        if (playing) player.pause()
+        if (playing || repeatClip.running) pausePlayback()
         else if (atEnd) seek(startMs, true)
-        else player.play()
+        else {
+            playRequested = true
+            player.play()
+        }
     }
 
     onAboutToHide: {
         releasePlayer()
         highlightIndex = -1
+        loopClip = false
+        playbackRate = 1
+    }
+    // Restart outside the player's end-of-media callback. Stop, seek, closing
+    // and changing the highlight must all be able to cancel this pending seek.
+    Timer {
+        id: repeatClip
+        interval: 1
+        onTriggered: {
+            if (reviewDialog.ready && reviewDialog.loopClip && reviewDialog.playRequested
+                    && reviewDialog.atEnd && !scrubber.pressed)
+                reviewDialog.seek(reviewDialog.startMs, true)
+        }
     }
     Timer {
         interval: 12000
@@ -124,6 +161,16 @@ AppDialog {
             reviewDialog.errorText = "视频读取超时，请检查文件是否可用。"
         }
     }
+    component RateButton: AppButton {
+        required property real rate
+        implicitWidth: 50; implicitHeight: 32; padding: 4
+        enabled: reviewDialog.ready; quiet: true
+        text: rate + "×"
+        primary: reviewDialog.playbackRate === rate
+        Accessible.name: "播放速度 " + rate + " 倍"
+        Accessible.checked: primary
+        onClicked: reviewDialog.playbackRate = rate
+    }
     contentItem: ColumnLayout {
         spacing: 8
         RowLayout {
@@ -131,13 +178,17 @@ AppDialog {
             visible: !!reviewDialog.highlight
             spacing: 8
             Text {
-                Layout.fillWidth: true; elide: Text.ElideRight
-                text: !reviewDialog.highlight ? "" : ("速览 " + (reviewDialog.highlightIndex + 1)
+                objectName: "clipCaption"
+                Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
+                text: !reviewDialog.highlight ? "" : reviewDialog.highlight.caption || ("速览 " + (reviewDialog.highlightIndex + 1)
                       + " / " + reviewDialog.highlights.length + "     "
                       + (reviewDialog.highlight.kind === "window" ? "片段提示" :
                          reviewDialog.highlight.frameCount > 1 ? reviewDialog.highlight.frameCount + " 帧中最高分" : "单帧提示")
                       + " · " + reviewDialog.highlight.label)
                 color: reviewDialog.ink; font.pixelSize: 14; font.bold: true
+                ToolTip.visible: truncated && captionHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: captionHover }
             }
             AppButton {
                 objectName: "clipPrevious"
@@ -154,6 +205,8 @@ AppDialog {
             AppButton {
                 objectName: "clipLocate"; primary: true
                 implicitWidth: 124; implicitHeight: 34; text: "查看对应人脸"
+                enabled: !!reviewDialog.highlight && Number.isInteger(reviewDialog.highlight.detail)
+                         && reviewDialog.highlight.detail >= 0
                 onClicked: reviewDialog.locateRequested(reviewDialog.highlight.detail)
             }
         }
@@ -172,6 +225,7 @@ AppDialog {
                         objectName: "clipPlayer"
                         Component.onCompleted: reviewDialog.player = media
                         videoOutput: output
+                        playbackRate: reviewDialog.playbackRate
                         // No AudioOutput: the review never sends sound to a device.
                         onMediaStatusChanged: {
                             if (reviewDialog.player !== media) return
@@ -213,7 +267,7 @@ AppDialog {
                     if (!reviewDialog.ready) return
                     if (pressed) {
                         resumeAfterSeek = reviewDialog.playing
-                        reviewDialog.player.pause()
+                        reviewDialog.pausePlayback()
                     } else reviewDialog.seek(value, resumeAfterSeek)
                 }
                 onMoved: if (!pressed) reviewDialog.seek(value, reviewDialog.playing)
@@ -241,23 +295,47 @@ AppDialog {
             }
         }
         RowLayout {
-            Layout.fillWidth: true; Layout.bottomMargin: 12; spacing: 10
+            Layout.fillWidth: true; Layout.bottomMargin: 12; spacing: reviewDialog.compact ? 6 : 10
             AppButton {
                 objectName: "clipToggle"; primary: true; enabled: reviewDialog.ready
-                implicitHeight: 38; implicitWidth: 90
-                text: reviewDialog.playing ? "暂停" : reviewDialog.atEnd ? "再次播放" : "播放"
+                implicitHeight: 38; implicitWidth: reviewDialog.compact ? 78 : 90
+                text: reviewDialog.playing || repeatClip.running ? "暂停" : reviewDialog.atEnd ? "再次播放" : "播放"
                 onClicked: reviewDialog.togglePlayback()
             }
             AppButton {
+                objectName: "clipStop"; enabled: reviewDialog.ready
+                implicitHeight: 38; implicitWidth: reviewDialog.compact ? 58 : 70; text: "停止"
+                onClicked: reviewDialog.seek(reviewDialog.startMs, false)
+            }
+            AppButton {
                 objectName: "clipReplay"; enabled: reviewDialog.ready
-                implicitHeight: 38; implicitWidth: 90; text: "从头重播"
+                implicitHeight: 38; implicitWidth: reviewDialog.compact ? 78 : 90; text: "从头重播"
                 onClicked: reviewDialog.seek(reviewDialog.startMs, true)
             }
             Item { Layout.fillWidth: true }
-            Text { text: "采样点"; color: "#84642d"; font.pixelSize: 13; visible: reviewDialog.ready }
+            Rectangle {
+                implicitWidth: 160; implicitHeight: 38
+                radius: 11; color: "#e9efe6"
+                Row {
+                    anchors.centerIn: parent; spacing: 2
+                    RateButton { objectName: "clipSpeedHalf"; rate: .5 }
+                    RateButton { objectName: "clipSpeedNormal"; rate: 1 }
+                    RateButton { objectName: "clipSpeedFast"; rate: 1.5 }
+                }
+            }
+            AppButton {
+                objectName: "clipLoop"; enabled: reviewDialog.ready
+                implicitHeight: 38; implicitWidth: reviewDialog.compact ? 80 : 92
+                checkable: true; checked: reviewDialog.loopClip; primary: checked
+                text: checked ? "已开循环" : "循环播放"
+                onToggled: reviewDialog.loopClip = checked
+            }
+            Item { Layout.fillWidth: true }
+            Text { text: "采样点"; color: "#84642d"; font.pixelSize: 13; visible: reviewDialog.ready && !reviewDialog.compact }
             AppButton {
                 objectName: "clipCenter"; visible: reviewDialog.ready
-                text: "定位到 " + reviewDialog.timestamp(reviewDialog.centerMs); implicitHeight: 38
+                text: (reviewDialog.compact ? "定位 " : "定位到 ") + reviewDialog.timestamp(reviewDialog.centerMs)
+                implicitHeight: 38
                 onClicked: reviewDialog.seek(reviewDialog.centerMs, false)
             }
         }

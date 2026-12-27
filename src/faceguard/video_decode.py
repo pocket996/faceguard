@@ -41,6 +41,11 @@ def read_frame(capture, index):
     import cv2
     if index < 0 or not capture.set(cv2.CAP_PROP_POS_FRAMES, index):
         raise ValueError(f'视频无法定位第 {index} 帧。')
+    return _checked_read(capture, index)
+
+
+def _checked_read(capture, index):
+    import cv2
     ok, frame = capture.read()
     if not ok or frame is None or not frame.size:
         raise ValueError(f'视频第 {index} 帧无法解码。')
@@ -48,3 +53,21 @@ def read_frame(capture, index):
     if not math.isfinite(actual) or abs(actual - index) > .5:
         raise ValueError(f'视频后端未能准确定位第 {index} 帧。')
     return frame
+
+
+def read_sample(capture, index, previous):
+    """Advance from a checked sample for short forward hops; seek for all other requests.
+
+    The adaptive sampler owns this handle and the previous index. Frames between
+    targets are decoded but never converted, retained, detected or classified.
+    """
+    import cv2
+    if previous is not None and 0 < index - previous <= 12:
+        try:
+            if (capture.get(cv2.CAP_PROP_POS_FRAMES) == previous + 1 and
+                    all(capture.grab() for _ in range(index - previous - 1))):
+                return _checked_read(capture, index)
+        except (cv2.error, ValueError):
+            # A failed advance is not evidence. Seek and recheck the requested frame.
+            pass
+    return read_frame(capture, index)

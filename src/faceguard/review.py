@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
@@ -10,6 +11,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 from .cases import LABELS, case_metadata
 from .detection import DetailPreviewWorker, detail_records, face_markers
 from .timeline import clip_range, unclassified_count, video_review_groups
+from .video_sequence import build_sequence
 
 STATUS = LABELS['status']
 TASK = {'generation': '整脸生成', 'manipulation': '面部篡改'}
@@ -74,6 +76,7 @@ class ReviewSession(QObject):
         self._identifier, self._batch = None, ''
         self._notes, self._records, self._groups, self._photos = [], [], [], []
         self._read, self._samples = set(), {}
+        self._sequence = None
         self._video, self._fps, self._duration = False, 0, 0
         self._selected, self._frame = -1, -1
         self._focus, self._message, self._progress = '', '', ''
@@ -137,6 +140,14 @@ class ReviewSession(QObject):
         return self.checkSource()
 
     video = Property(bool, lambda s: s._video, notify=groupsChanged)
+
+    @Property('QVariantMap', notify=contextChanged)
+    def sequenceData(self):
+        # Calculate on first opening, never on frame changes or during batch inference.
+        if self._sequence is None:
+            self._sequence = build_sequence(self._result)
+        return self._sequence
+
     videoReviewGroups = Property('QVariantList', lambda s: s._groups, notify=groupsChanged)
     photoGroups = Property('QVariantList', lambda s: s._photos, notify=groupsChanged)
     readReviewKeys = Property('QStringList', lambda s: sorted(s._read), notify=readChanged)
@@ -265,6 +276,13 @@ class ReviewSession(QObject):
             return False
         return self._go(frame, detail)
 
+    @Slot(int, int, result=bool)
+    def previewSample(self, frame, detail):
+        """Use the same checked decoder without opening the editor or recomputing a heatmap."""
+        if not self._video or self.busy or frame not in self._samples:
+            return False
+        return self._go(frame, detail, open_desk=False)
+
     @Slot(int)
     def selectDetail(self, detail):
         if 0 <= detail < len(self._records):
@@ -281,7 +299,7 @@ class ReviewSession(QObject):
     def _nearest(self, seconds):
         return max(0, min(round(self._duration * self._fps) - 1, round(seconds * self._fps)))
 
-    def _go(self, frame, detail, focus=''):
+    def _go(self, frame, detail, focus='', *, open_desk=True):
         if (not self._result or not self.checkSource() or detail < -1 or detail >= len(self._records)
                 or (detail >= 0 and self._records[detail]['frame_index'] != frame)
                 or (self._video and frame < 0) or (not self._video and frame != -1)):
@@ -298,7 +316,8 @@ class ReviewSession(QObject):
                 self._decoder.cancel()
             self._decode()
         self.changed.emit()
-        self.openRequested.emit()
+        if open_desk:
+            self.openRequested.emit()
         return True
 
     def _decode(self):
@@ -618,5 +637,13 @@ class ReviewSession(QObject):
             if worker:
                 worker.wait()
         if self._folder:
-            self._folder.cleanup()
+            # Qt may still be closing the PNG on its image loader thread on Windows.
+            for delay in (.02, .04, .08, .16, .32, None):
+                try:
+                    self._folder.cleanup()
+                    break
+                except PermissionError:
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
             self._folder = None

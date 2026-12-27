@@ -7,7 +7,67 @@ import numpy as np
 
 from .core import detect_face_crops, score_images
 from faceguard.model_registry import checked_resource
-from faceguard.video_decode import frame_count, read_frame, sparse_capture
+from faceguard.video_decode import frame_count, read_sample, sparse_capture
+
+
+def _scene_features(frame):
+    """Temporary coarse luminance and chromaticity, independent of the face crops."""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
+            or frame.shape[2] != 3 or not frame.size):
+        return None
+    small = cv2.resize(frame, (40, 24), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    # Subtracting neutral light and scaling by colour spread limits sensitivity to
+    # exposure. The floor prevents amplification of compression noise near grey.
+    color = small.astype(np.float32)
+    spread = np.ptp(color, axis=2, keepdims=True)
+    color -= color.mean(axis=2, keepdims=True)
+    color /= np.maximum(spread, 56.)
+    return gray, color
+
+
+def _same_scene(image, other):
+    """Check the surroundings at the same offset as the matching central crop."""
+    center = image[5:-5, 8:-8]
+    if center.std() < 10:
+        return False
+    match = cv2.matchTemplate(other, center, cv2.TM_CCOEFF_NORMED)
+    _, strength, _, (x, y) = cv2.minMaxLoc(match)
+    if strength < .65:
+        return False
+    # Talking heads can share a silhouette despite different surroundings.
+    # Exclude the central crop and any edges revealed by camera translation.
+    dx, dy = x - 8, y - 5
+    height, width = image.shape
+    left, top = max(0, -dx), max(0, -dy)
+    right, bottom = min(width, width - dx), min(height, height - dy)
+    mask = np.ones_like(image, dtype=bool)
+    mask[5:-5, 8:-8] = False
+    rim = mask[top:bottom, left:right]
+    a = image[top:bottom, left:right][rim].astype(np.float32)
+    b = other[top+dy:bottom+dy, left+dx:right+dx][rim].astype(np.float32)
+    a -= a.mean()
+    b -= b.mean()
+    # Accept changes in exposure and compression, including nearly flat walls.
+    return bool(np.abs(a - b).mean() < 32 or np.mean(a * b) >= .65 * a.std() * b.std() > 0)
+
+
+def _scene_changed(previous, current):
+    """Conservative review hint between samples, not a frame-accurate edit detector."""
+    if previous is None or current is None:
+        return False
+    (a, color_a), (b, color_b) = previous, current
+    # A washed-out or black sample alone is poor evidence of a change of shot.
+    if any((gray.mean() < 16 or gray.mean() > 239) and gray.std() < 10 for gray in (a, b)):
+        return False
+    delta = a.astype(np.float32) - b
+    structure = np.abs(delta - delta.mean()).mean()
+    chroma = np.abs(color_a - color_b).mean()
+    if chroma < .23 and (structure < 42 or min(a.std(), b.std()) < 16):
+        return False
+    # Look for the central area within a small translation margin. Normalized
+    # correlation also tolerates global gain and offset changes in the same shot.
+    return not (_same_scene(a, b) or _same_scene(b, a))
 
 
 def coarse_targets(frame_count, fps, minimum=48, maximum=96):
@@ -139,11 +199,17 @@ def analyze_video(predictor, path, progress=None):
         fps = raw_fps if math.isfinite(raw_fps) and .1 <= raw_fps <= 240 else None
         initial, legacy_indices = coarse_targets(count, fps)
         observations = []
+        appearances = {}
         frame_threshold = float(predictor.state['frame_threshold'])
         def sample(targets, phase):
+            previous = None
             for step, index in enumerate(targets):
                 # Crops own their pixels. Release the full frame before scoring or pausing.
-                detected, total = detect_face_crops(read_frame(capture, index), predictor.detector)
+                frame = read_sample(capture, index, previous)
+                previous = index
+                appearances[index] = _scene_features(frame)
+                detected, total = detect_face_crops(frame, predictor.detector)
+                del frame
                 scores = score_images(predictor.model, predictor.head, predictor.transform,
                                       [r['image'] for r in detected], predictor.device) if detected else []
                 faces = []
@@ -198,4 +264,11 @@ def analyze_video(predictor, path, progress=None):
         result['review_policy']=policy
         if fps and pairs:
             result['review_windows']=calibrated_windows(pairs,policy['threshold'],fps,duration)
+    # Refinement decodes earlier frames after later ones. Attach hints only after
+    # sorting and finishing all tracking, scoring and calibrated-window decisions.
+    previous = None
+    for row in observations:
+        current = appearances.pop(row['frame_index'], None)
+        row['scene_cut'] = _scene_changed(previous, current)
+        previous = current
     return result

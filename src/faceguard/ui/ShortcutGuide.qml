@@ -28,7 +28,7 @@ ColumnLayout {
         }
     }
     Text {
-        text: "聚焦视频时间轴后，用左右键切换，上键跳至提示片段，下键跳至提示人脸。"
+        text: "视频时间轴用左右键切换，上下键定位提示片段或人脸。在「时序复核」中，点曲线后可用左右键沿轨迹或全片逐点查看。"
         Layout.fillWidth: true; color: "#556c5e"; font.pixelSize: 12; wrapMode: Text.Wrap
     }
     Item { Layout.fillHeight: true }

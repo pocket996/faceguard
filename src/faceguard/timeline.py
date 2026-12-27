@@ -2,15 +2,8 @@
 from math import isfinite
 
 
-def _evidence(result):
-    """Match each recorded window to its actual (frame, track) endpoints.
-
-    A merged window stores two sets. Their cross product can also contain a
-    spectator's unflagged face. For v1 use the recorded pair policy to recover
-    membership, never to introduce windows or change the recorded decision.
-    """
-    if result.get('temporal_review', {}).get('decision') != 'review_alerts':
-        return []
+def recorded_pairs(result):
+    """Reproduce the original adjacent pairs, without assigning new windows."""
     policy = result.get('review_policy', {})
     fps, threshold = result.get('fps'), policy.get('threshold')
     pairs = None
@@ -30,6 +23,19 @@ def _evidence(result):
                             and (score + other) / 2 >= threshold):
                         pairs.append((track, first, frame))
                 previous[track] = frame, score
+    return pairs
+
+
+def _evidence(result):
+    """Match each recorded window to its actual (frame, track) endpoints.
+
+    A merged window stores two sets. Their cross product can also contain a
+    spectator's unflagged face. For v1 use the recorded pair policy to recover
+    membership, never to introduce windows or change the recorded decision.
+    """
+    if result.get('temporal_review', {}).get('decision') != 'review_alerts':
+        return []
+    pairs = recorded_pairs(result)
     windows = []
     for window in result.get('review_windows', []):
         frames = set(window.get('evidence_frames', []))

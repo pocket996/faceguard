@@ -48,9 +48,18 @@ def main():
         import QtQuick
         import QtQuick.Controls
         Window {
+            id: host
             visible: false
             width: 1380; height: 860
-            ClipReview { id: clipReview }
+            property url fixture
+            ClipReview {
+                id: clipReview
+                onBrowseRequested: function(index) {
+                    const target = highlights[index]
+                    review(host.fixture, target.center, target.start, target.end)
+                    highlightIndex = index
+                }
+            }
         }
     ''', QUrl.fromLocalFile(str(UI / 'ClipHarness.qml')))
     assert engine.rootObjects(), warnings
@@ -81,13 +90,19 @@ def main():
         QTest.qWait(120)
         capture = window.grabWindow()
         assert dialog.property('width') < window.width() and dialog.property('height') < window.height()
-        for key in ('clipOutput', 'clipToggle', 'clipCenter', 'clipReplay', 'clipScrubber', 'dialogConfirm'):
+        controls = ('clipToggle', 'clipStop', 'clipReplay', 'clipSpeedHalf', 'clipSpeedNormal',
+                    'clipSpeedFast', 'clipLoop', 'clipCenter')
+        previous = 0
+        for key in (*controls, 'clipOutput', 'clipScrubber', 'dialogConfirm'):
             item = control(key)
             assert item.width() > 0 and item.height() > 0, key
             top_left = item.mapToScene(QPointF(0, 0))
             bottom_right = item.mapToScene(QPointF(item.width(), item.height()))
             assert 0 <= top_left.x() < bottom_right.x() <= window.width(), key
             assert 0 <= top_left.y() < bottom_right.y() <= window.height(), key
+            if key in controls:
+                assert top_left.x() >= previous, ('overlapping playback controls', key)
+                previous = bottom_right.x()
         if os.name == 'nt':
             output = control('clipOutput')
             colors = {capture.pixelColor(point(output, i / 12)).rgb() for i in range(1, 12)}
@@ -108,6 +123,7 @@ def main():
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=7',
                         '-c:v', 'mpeg4', '-q:v', '2', '-g', '10', '-an', str(path)], check=True, timeout=15)
         url = QUrl.fromLocalFile(str(path))
+        window.setProperty('fixture', url)
 
         def review(center, start=-1, end=-1):
             dialog.review(url, center, start, end)
@@ -120,6 +136,21 @@ def main():
         def check_release():
             wait(lambda: not dialog.property('visible') and not window.findChild(QMediaPlayer, 'clipPlayer'))
             assert not dialog.property('ready')
+            assert not dialog.property('loopClip') and dialog.property('playbackRate') == 1
+
+        def check_loop(player, start, end):
+            positions, displayed = [], []
+            def capture(position):
+                positions.append(position)
+                displayed.append(dialog.property('currentMs'))
+            player.positionChanged.connect(capture)
+            try:
+                wait(lambda: sum(a - b > (end - start) / 2 for a, b in zip(positions, positions[1:])) >= 2)
+                wait(lambda: dialog.property('playing') and start < player.position() < end)
+                assert all(start <= ms <= end for ms in displayed), displayed
+                assert min(positions) >= start and max(positions) <= end + 150, positions
+            finally:
+                player.positionChanged.disconnect(capture)
 
         player = review(3)
         assert (dialog.property('startMs'), dialog.property('endMs')) == (1000, 5000)
@@ -167,6 +198,56 @@ def main():
         wait(lambda: dialog.property('playing') and 4800 <= player.position() < 5500)
         click('dialogClose')
         check_release()
+
+        # Exercise a bounded range and a range ending at the file's true end.
+        caption = '场景 1 / 2 · 未分类画面'
+        dialog.setProperty('highlights', [
+            dict(detail=-1, caption=caption, center=2., start=1.5, end=2.5),
+            dict(detail=0, label='00:06.60', kind='window', center=6.6, start=6., end=7.)])
+        located = []
+        dialog.locateRequested.connect(located.append)
+        player = review(2, 1.5, 2.5)
+        dialog.setProperty('highlightIndex', 0)
+        wait(lambda: player.videoSink().videoFrame().isValid())
+        window.grabWindow()  # Force layout of the newly visible highlight controls.
+        click('clipToggle')
+        wait(lambda: player.playbackState() == QMediaPlayer.PausedState)
+        assert control('clipCaption').property('text') == caption
+        unavailable = window.findChild(QQuickItem, 'clipLocate')
+        assert unavailable.isVisible() and not unavailable.isEnabled()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(unavailable))
+        assert not located and not dialog.property('playing'), (located, point(unavailable), dialog.property('playRequested'))
+        for key, rate in (('clipSpeedHalf', .5), ('clipSpeedNormal', 1.), ('clipSpeedFast', 1.5)):
+            click(key)
+            wait(lambda: player.playbackRate() == rate)
+            assert not dialog.property('playing'), (key, dialog.property('playRequested'))
+        click('clipLoop')
+        assert dialog.property('loopClip')
+        inspect_layout('clip-highlight')
+        click('clipReplay')
+        check_loop(player, 1500, 2500)
+        click('clipStop')
+        wait(lambda: not dialog.property('playing') and player.position() == 1500)
+        QTest.qWait(200)
+        assert not dialog.property('playing') and player.position() == 1500
+        click('clipToggle')
+        wait(lambda: dialog.property('playing'))
+        click('clipNext')
+        wait(lambda: dialog.property('highlightIndex') == 1 and dialog.property('playing'))
+        player = window.findChild(QMediaPlayer, 'clipPlayer')
+        assert player.playbackRate() == 1.5 and dialog.property('loopClip')
+        assert control('clipCaption').property('text').startswith('速览 2 / 2')
+        click('clipLocate')
+        assert located == [0]
+        check_loop(player, 6000, 7000)
+        click('clipLoop')
+        assert not dialog.property('loopClip')
+        wait(lambda: dialog.property('atEnd') and not dialog.property('playing'))
+        click('clipPrevious')
+        wait(lambda: dialog.property('highlightIndex') == 0 and dialog.property('playing'))
+        click('clipLoop')
+        click('dialogClose')
+        check_release()
         dialog.review(QUrl.fromLocalFile(str(path.with_suffix('.missing'))), 2, -1, -1)
         wait(lambda: bool(dialog.property('errorText')))
         assert not dialog.property('ready')
@@ -174,8 +255,8 @@ def main():
         check_release()
         assert not warnings, warnings
     app.quit()
-    print('Clip review passed: dynamic fixture, timestamps, pause, drag, replay, both ranges, '
-          'endpoints, release, missing file, 1380x860 and 1080x720.')
+    print('Clip review passed: dynamic fixture, timestamps, pause, drag, replay, stop, speeds, '
+          'looping at both endpoints, navigation, release, missing file, 1380x860 and 1080x720.')
 
 
 if __name__ == '__main__':

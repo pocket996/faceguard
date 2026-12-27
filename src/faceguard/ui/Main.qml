@@ -61,7 +61,7 @@ Window {
         if (controller.review.busy && page !== "review") return
         workbench.pause()
         activePage = page
-        if (page === "results") controller.ensureDetail()
+        if (page === "results" && !resultsPage.inSequence) controller.ensureDetail()
     }
     readonly property bool popupVisible: !!Overlay.overlay?.visible
     readonly property bool navigationEnabled: !pet && !working && !casePage.blindActive && !popupVisible
@@ -232,7 +232,10 @@ Window {
     LivePreview { id: livePreview }
     Connections {
         target: controller.review
-        function onOpenRequested() { window.showPage("review") }
+        function onOpenRequested() {
+            if (window.activePage === "results") resultsPage.rememberSequence()
+            window.showPage("review")
+        }
     }
 
     HistoryPage {
@@ -251,19 +254,25 @@ Window {
     }
     ResultPage {
         id: resultsPage
+        onIntervalRequested: (frame, detail, first, last) => {
+            if (controller.review.selectReviewFrame(frame, detail))
+                reviewDesk.suggestInterval(first, last)
+        }
         onReportRequested: window.visitReport()
         visible: !window.pet && window.activePage === "results"
         x: 32; y: 108; width: window.width - 64; height: window.height - 145
         onBackRequested: window.showPage("workspace")
     }
     ReviewDesk {
+        id: reviewDesk
+        returnToSequence: !!resultsPage.pendingSequence
         onReportRequested: window.visitReport()
         onCaseRequested: function(noteId) { window.visitCases(noteId) }
         visible: !window.pet && window.activePage === "review"
         x: 32; y: 102; width: window.width - 64; height: window.height - 132
         onWorkspaceRequested: window.showPage("workspace")
         onBackRequested: function(index) {
-            if (index >= 0 && index !== controller.selectedDetailIndex) controller.selectDetail(index)
+            if (!returnToSequence && index >= 0 && index !== controller.selectedDetailIndex) controller.selectDetail(index)
             window.showPage("results")
         }
     }

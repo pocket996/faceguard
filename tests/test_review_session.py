@@ -285,6 +285,49 @@ class ReviewSessionTests(unittest.TestCase):
             self.assertEqual(image.size, (96, 72))
             self.assertAlmostEqual(np.asarray(image).mean(), 20 + 12*frame, delta=3)
 
+    def test_sequence_preview_is_lazy_and_bound_to_sample_source_and_batch(self):
+        original = self.load_video()
+        session = self.session
+        self.assertIsNone(session._sequence)
+        sequence = session.sequenceData
+        self.assertEqual([s['peakDetail'] for s in sequence['samples']], [-1, -1, 0, 1])
+        navigations = []
+        session.openRequested.connect(lambda: navigations.append(True))
+        self.assertFalse(session.previewSample(7, -1))
+        self.assertFalse(session.previewSample(6, 1))
+        self.assertTrue(session.previewSample(6, 0))
+        self.assertTrue(session.previewSample(9, 1))
+        self.assert_frame(9)
+        self.assertIs(session.sequenceData, sequence)
+        self.assertFalse(navigations)
+        self.assertEqual(self.controller._result, original)
+        Path(original['path']).write_bytes(b'replaced')
+        self.assertFalse(session.previewSample(9, 1))
+        self.assertFalse(session.ready)
+        self.assertTrue(session.error)
+        self.load_photo()
+        self.assertFalse(session.sequenceData)
+        self.assertFalse(session.previewSample(6, 0))
+
+    def test_review_shutdown_retries_a_transient_preview_lock(self):
+        self.load_video()
+        self.session.previewSample(0, -1)
+        self.assert_frame(0)
+        folder = self.session._folder
+        cleanup = folder.cleanup
+        attempts = []
+
+        def transient_lock():
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise PermissionError()
+            cleanup()
+
+        with patch.object(folder, 'cleanup', side_effect=transient_lock):
+            self.controller.shutdown()
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(Path(folder.name).exists())
+
     def test_video_empty_skipped_unsampled_and_classified_frames_are_distinct(self):
         original = self.load_video()
         session = self.session

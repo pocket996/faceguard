@@ -7,6 +7,7 @@ Item {
     property Image image: null
     property rect videoRect: Qt.rect(0, 0, 0, 0)
     property bool numbered: true
+    property string numberPrefix: compact ? "" : "#"
     required property var markers
     property bool showPoints: false
     property bool selectable: false
@@ -47,7 +48,7 @@ Item {
                 color: box.pigment
                 Text {
                     id: number; anchors.centerIn: parent
-                    text: (faceLayer.compact ? "" : "#") + box.modelData.number
+                    text: faceLayer.numberPrefix + box.modelData.number
                     color: box.highlighted ? "#ffe3a7" : "#ffffff"
                     font.pixelSize: faceLayer.compact ? 10 : 12; font.bold: true
                 }

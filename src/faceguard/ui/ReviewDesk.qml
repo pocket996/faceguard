@@ -5,11 +5,16 @@ import QtQuick.Controls
 Item {
     id: desk; objectName: "reviewDesk"
     signal backRequested(int index)
+    property bool returnToSequence: false
     signal workspaceRequested()
     signal reportRequested()
     signal caseRequested(string noteId)
     readonly property var session: controller.review
     readonly property bool compact: height < 640
+    function suggestInterval(first, last) {
+        if (visible && session.video && first >= 0 && last > first)
+            interval.chooseRange(first, last)
+    }
     onVisibleChanged: if (!visible) {
         if (comparison.visible) comparison.close()
         if (clip.visible) clip.close()
@@ -64,7 +69,7 @@ Item {
             }
             AppButton {
                 objectName: "reviewToResults"
-                text: desk.session.selectedDetailIndex >= 0 ? "查看此脸热力图" : "检测结果"
+                text: desk.returnToSequence ? "返回时序复核" : desk.session.selectedDetailIndex >= 0 ? "查看此脸热力图" : "检测结果"
                 enabled: !desk.session.busy; implicitHeight: 40
                 onClicked: desk.backRequested(desk.session.selectedDetailIndex)
             }

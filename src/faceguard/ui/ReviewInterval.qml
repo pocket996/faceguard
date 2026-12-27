@@ -20,6 +20,13 @@ AppDialog {
     }
     onBeginChanged: Qt.callLater(syncRange)
     onEndChanged: Qt.callLater(syncRange)
+    function chooseRange(start, end) {
+        error = ""
+        startEdit.text = String(Math.floor(start * 1000000) / 1000000)
+        // Round outwards so floor(end * fps) still includes the last evidence frame.
+        last.text = String(Math.ceil(Math.min(duration, end) * 1000000) / 1000000)
+        open()
+    }
     function choose() {
         error = ""
         const n = review.currentNote

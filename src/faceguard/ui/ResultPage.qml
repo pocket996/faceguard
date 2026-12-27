@@ -7,7 +7,13 @@ Item {
     objectName: "resultPage"
     signal backRequested()
     signal reportRequested()
+    signal intervalRequested(int frame, int detail, real first, real last)
     property int viewMode: 0
+    property var pendingSequence: null
+    readonly property bool inSequence: sequence.active
+    function rememberSequence() {
+        pendingSequence = sequence.item ? sequence.item.bookmark() : null
+    }
     property real overlayOpacity: 0.6
     readonly property url heatmapSource: controller.heatmapUrl
     readonly property bool heatmapReady: heatmapProbe.status === Image.Ready
@@ -38,11 +44,22 @@ Item {
             if (detail !== controller.selectedDetailIndex) controller.selectDetail(detail)
         }
     }
-    onVisibleChanged: if (!visible && clipReview.visible) clipReview.close()
+    onVisibleChanged: if (!visible) {
+        if (clipReview.visible) clipReview.close()
+        sequence.active = false
+    } else if (pendingSequence) {
+        sequence.active = true
+        pendingSequence = null
+    }
+    Connections {
+        target: controller.review
+        function onContextChanged() { page.pendingSequence = null }
+    }
     Connections {
         target: controller
         function onMediaOpened() {
             if (clipReview.visible) clipReview.close()
+            sequence.active = false
             page.viewMode = 0
         }
     }
@@ -53,13 +70,21 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Column { spacing: 6; Layout.fillWidth: true
-                Text { text: "检测结果与热力图"; color: "#355349"; font.family: "SimSun"; font.pixelSize: 28 }
+                Text { text: sequence.active ? "视频时序复核" : "检测结果与热力图"; color: "#355349"; font.family: "SimSun"; font.pixelSize: 28 }
                 Text { width: parent.width; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: controller.fileName || "先导入媒体，再查看分析结果"; color: "#586e62"; font.pixelSize: 12 }
+            }
+            AppButton {
+                objectName: "videoSequenceToggle"
+                text: sequence.active ? "回到检测结果" : "时序复核"
+                visible: controller.mediaKind === "video" && controller.videoTimeline.samples.length > 0
+                enabled: !controller.busy && !controller.review.busy
+                onClicked: sequence.active = !sequence.active
             }
             AppButton {
                 objectName: "enterReview"; text: "人工复核"; primary: true
                 enabled: controller.hasResult && !controller.busy
                 onClicked: {
+                    if (sequence.item) { sequence.item.enterReview(false); return }
                     if (!controller.review.enter(controller.selectedDetailIndex))
                         controller.showError(controller.review.message || "暂时无法打开复核。")
                 }
@@ -67,7 +92,24 @@ Item {
             AppButton { objectName: "saveReport"; text: "检测报告与导出"; enabled: controller.hasResult && !controller.busy; onClicked: page.reportRequested() }
             AppButton { text: "返回工作台 ↗"; onClicked: page.backRequested() }
         }
+        Loader {
+            id: sequence
+            active: false; visible: active
+            Layout.fillWidth: true; Layout.fillHeight: true
+            sourceComponent: Component {
+                VideoSequence {
+                    initialSelection: page.pendingSequence
+                    onInspect: function(index) {
+                        page.viewMode = 1
+                        controller.selectDetail(index)
+                        sequence.active = false
+                    }
+                    onIntervalRequested: (frame, detail, first, last) => page.intervalRequested(frame, detail, first, last)
+                }
+            }
+        }
         RowLayout {
+            visible: !sequence.active
             Layout.fillWidth: true; spacing: 18
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true

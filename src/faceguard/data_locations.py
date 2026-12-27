@@ -7,6 +7,8 @@ from pathlib import Path
 DATA_ROOT = Path(os.environ.get('FACEGUARD_DATA_ROOT', 'D:/datasets/faceguard' if os.name == 'nt' else str(Path.home() / 'datasets/faceguard')))
 
 LOCATIONS = {
+    'intel_walk_raw': '01_raw/real/intel-sample-videos',
+    'intel_walk_provenance': '05_provenance/intel-sample-videos',
     'field_raw': '01_raw/mixed/field-20261227',
     'field_processed': '02_processed/regression/field-20261227',
     'field_manifest': '03_manifests/field-20261227',
