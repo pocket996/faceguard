@@ -13,6 +13,7 @@ import unicodedata
 from PySide6.QtCore import QObject, Property, Signal, Slot, QIODevice, QSaveFile, QUrl
 from PySide6.QtWidgets import QFileDialog
 
+from .case_preview import CasePreview
 from .data_locations import resolve_data_path
 
 
@@ -66,6 +67,7 @@ def _row(entry, note):
         task = {'manual': 'location', 'region': 'location', 'interval': 'sampling'}.get(
             note.get('kind'), 'sampling' if entry['kind'] == 'video' else 'general')
     row = dict(id=entry['batch_id'] + '/' + note['id'], code=case_code(note['id']), _origin=entry['origin'],
+               revision=hashlib.blake2s(json.dumps(note, sort_keys=True).encode(), digest_size=16).hexdigest(),
                recordId=entry['record_id'], batchId=entry['batch_id'], noteId=note['id'],
                batchNo=entry['batch_no'], fileName=entry['file_name'], kind=entry['kind'],
                time=(note.get('created') or entry['created_at'])[:19].replace('T', ' '),
@@ -237,12 +239,16 @@ class CaseLibrary(QObject):
         self._families, self._eligible, self._queue = {}, [], []
         self._origins, self._tags, self._codes = {}, {}, {}
         self._stats = None
+        self._round = {}
+        self._preview = CasePreview(self)
+        self._preview_key = ''
         self._step, self._url, self._kind = 0, QUrl(), ''
         self._saving_blind = False
         self._message, self._error = '', False
         self.refresh()
 
     rows = Property('QVariantList', lambda self: self._rows, notify=changed)
+    preview = Property(QObject, lambda self: self._preview, constant=True)
     total = Property(int, lambda self: len(self._all), notify=changed)
     message = Property(str, lambda self: self._message, notify=feedbackChanged)
     error = Property(bool, lambda self: self._error, notify=feedbackChanged)
@@ -280,6 +286,8 @@ class CaseLibrary(QObject):
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             rows, notes, families, origins = {}, {}, {}, {}
             self._tell('案例读取失败，请检查本机历史记录。')
+        if self._preview_key and self._preview_key not in notes:
+            self.clearPreview()
         self._notes = notes
         if rows != self._all or families != self._families or origins != self._origins:
             self._all, self._families, self._origins = rows, families, origins
@@ -315,15 +323,77 @@ class CaseLibrary(QObject):
     @Slot()
     def resetView(self):
         """Reset transient state on a store switch without opening any database."""
+        self.clearPreview()
+        self._round.clear()
         self.stopBlind()
         self._tell('', False)
         self.setFilters({})
 
+    @Property('QVariantMap', notify=changed)
+    def roundInfo(self):
+        """Keep the starting order even when saving changes the active filter."""
+        info = dict(active=bool(self._round), total=len(self._round), rows=[],
+                    verified=0, insufficient=0, pending=0, skipped=0, unavailable=0)
+        for key, action in self._round.items():
+            row = self._all.get(key)
+            if action:
+                info[action] += 1
+            elif row and row['status'] == 'pending':
+                info['rows'].append(row)
+            else:
+                info['unavailable'] += 1
+        return info
+
+    @Slot(result=bool)
+    def startRound(self):
+        if self._queue or self._round:
+            return False
+        self.refresh()
+        self._round = dict.fromkeys(r['id'] for r in self._rows if r['status'] == 'pending')
+        if not self._round:
+            return self._tell('当前筛选没有待核实的意见。')
+        self.changed.emit()
+        return self._tell('', False)
+
+    @Slot()
+    def endRound(self):
+        self._round.clear()
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def revisitSkipped(self):
+        self.refresh()
+        skipped = [key for key, action in self._round.items()
+                   if action == 'skipped' and self._all.get(key, {}).get('status') == 'pending']
+        if not skipped:
+            return self._tell('跳过的意见已移除或状态有变。')
+        self._round.update(dict.fromkeys(skipped))
+        self.changed.emit()
+        return self._tell('', False)
+
+    def _outstanding(self, key):
+        return self._round.get(key, '') is None and self._all.get(key, {}).get('status') == 'pending'
+
+    @Slot(str, result=bool)
+    def skipRound(self, key):
+        if not self._outstanding(key):
+            return self._tell('该意见已不在本轮待核实列表中。')
+        self._round[key] = 'skipped'
+        self.changed.emit()
+        return True
+
     @Slot(str, 'QVariantMap', result=bool)
-    def save(self, key, edits):
+    @Slot(str, 'QVariantMap', str, result=bool)
+    def save(self, key, edits, revision=None):
+        if self._round and not self._outstanding(key):
+            return self._tell('该意见已不在本轮待核实列表中。')
         row = self._all.get(key)
         if not row:
             return self._tell('找不到该条意见，请重新选择。')
+        # A history refresh can replace _notes while a draft is open. In that
+        # case the transaction's comparison alone would protect the wrong version.
+        if revision is not None and row['revision'] != revision:
+            return self._tell('原意见已变化，请先重新载入。')
         if set(edits) - _EDITABLE:
             return self._tell('不能在案例库中修改原始检测或意见。')
         values = {field: edits.get(field, row[field]) for field in _EDITABLE}
@@ -343,6 +413,9 @@ class CaseLibrary(QObject):
         metadata = {**self._notes[key].get('case', {}), **values}
         if not self._persist(row, metadata, status, reason):
             return False
+        if self._round:
+            self._round[key] = status
+            self.changed.emit()
         return self._tell('已保存。' + self._all.get(key, {}).get('warning', ''), False)
 
     def _persist(self, row, values, status, reason):
@@ -362,6 +435,24 @@ class CaseLibrary(QObject):
             self.refresh()
         return True
 
+    @Slot()
+    def clearPreview(self):
+        self._preview_key = ''
+        self._preview.clear()
+
+    @Slot(str)
+    def previewCase(self, key):
+        row = self._all.get(key)
+        self.clearPreview()
+        if not row or self._queue:
+            return
+        try:
+            path, signature = self.history.case_source(row['recordId'], row['batchId'], row['noteId'])
+            self._preview_key = key
+            self._preview.show(resolve_data_path(path), signature, self._notes[key], row['kind'])
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            self._preview.clear('找不到原意见或文件版本，仍可整理文字。')
+
     def _media(self, row):
         try:
             record = self.history.get(row['recordId'], row['batchId'])
@@ -377,6 +468,9 @@ class CaseLibrary(QObject):
 
     @Slot(result=bool)
     def startBlind(self):
+        if self._round:
+            return self._tell('请先结束连续复核。')
+        self.clearPreview()
         self.refresh()
         self._queue, self._step = list(self._eligible), 0
         if self._advance():

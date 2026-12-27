@@ -46,6 +46,7 @@ class AppController(QObject):
     mediaOpened = Signal()
     detectionFinished = Signal()
     reviewChanged = Signal()
+    trayRequested = Signal(str)
 
     def __init__(self, settings=None, history_path=None):
         super().__init__()
@@ -515,6 +516,7 @@ class AppController(QObject):
         self._queue.shutdown()
         self._preflight.shutdown()
         self._report.shutdown()
+        self._cases.preview.shutdown()
         self._review.shutdown()
         self._live_faces.shutdown()
         self._photo_preview.shutdown()
@@ -756,6 +758,7 @@ class AppController(QObject):
 
     def replace_history(self, store):
         cleaned = self.clear_workspace()
+        self._cases.resetView()
         self.history = self._review.history = self._cases.history = store
         self.historyChanged.emit()
         return cleaned
@@ -902,14 +905,14 @@ class AppController(QObject):
         self.tray = QSystemTrayIcon(icon, application)
         self.tray.setToolTip('谛听 · 青玉守真')
         menu = QMenu()
-        menu.addAction('打开检测工作台', self.showWorkbench)
-        menu.addAction('桌宠 / 工作台', self.togglePet)
-        menu.addAction('选择照片', lambda: self.chooseFile('image'))
-        menu.addAction('选择视频', lambda: self.chooseFile('video'))
+        menu.addAction('打开检测工作台', lambda: self.trayRequested.emit('workspace'))
+        menu.addAction('桌宠 / 工作台', lambda: self.trayRequested.emit('pet'))
+        menu.addAction('选择照片', lambda: self.trayRequested.emit('image'))
+        menu.addAction('选择视频', lambda: self.trayRequested.emit('video'))
         menu.addSeparator()
-        menu.addAction('退出', application.quit)
+        menu.addAction('退出', lambda: self.trayRequested.emit('quit'))
         self.tray.setContextMenu(menu)
-        self.tray.activated.connect(lambda reason: self.showWorkbench()
+        self.tray.activated.connect(lambda reason: self.trayRequested.emit('workspace')
                                    if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
         self.tray.show()
 

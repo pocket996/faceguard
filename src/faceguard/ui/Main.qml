@@ -38,6 +38,12 @@ Window {
         if (activePage === "cases") casePage.proceed(action)
         else action()
     }
+    onClosing: function(event) {
+        if (activePage === "cases" && casePage.dirty) {
+            event.accepted = false
+            casePage.proceed(() => window.close())
+        }
+    }
     onVisibilityChanged: {
         if (window.visibility === Window.Minimized || window.visibility === Window.Hidden) {
             if (livePreview.visible) livePreview.close()
@@ -56,7 +62,8 @@ Window {
         activePage = page
         if (page === "results") controller.ensureDetail()
     }
-    readonly property bool navigationEnabled: !pet && !working && !casePage.blindActive && !Overlay.overlay.visible
+    readonly property bool popupVisible: !!Overlay.overlay?.visible
+    readonly property bool navigationEnabled: !pet && !working && !casePage.blindActive && !popupVisible
     function openSettings(tab) {
         leaveEditor(() => { workbench.pause(); settingsDialog.present(tab) })
     }
@@ -100,6 +107,20 @@ Window {
     }
     Connections {
         target: controller
+        function onTrayRequested(action) {
+            if (window.activePage === "cases") {
+                window.showNormal()
+                window.raise()
+                window.requestActivate()
+                if (casePage.blindActive || window.popupVisible) return
+            }
+            window.leaveEditor(function() {
+                if (action === "workspace") controller.showWorkbench()
+                else if (action === "pet") controller.togglePet()
+                else if (action === "quit") Qt.quit()
+                else controller.chooseFile(action)
+            })
+        }
         function onReviewChanged() {
             if (!controller.hasResult && ["review","report","results"].indexOf(window.activePage) >= 0)
                 window.showPage("workspace")

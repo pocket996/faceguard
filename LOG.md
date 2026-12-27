@@ -8,6 +8,10 @@
 
 ## 2026-12-27
 
+- **第九阶段，连续复核与原画面预览**　[cuixw67](https://github.com/cuixw67) 将案例库筛选结果接入连续复核。可展开本机原图或对应视频帧、放大检测框与人工框、保存并进入下一条、回看跳过的意见。新增草稿离开确认和记录变更检查。Windows 原生回归通过 259 项，正式检测窗口通过 25 项检查，临时库逐条验证 134 份文件的 135 条意见。已核对全部 13 个模型及配套文件。未改正式案例、模型与阈值，未训练或重打便携包。本轮沿用原提交历史，后续按阶段单独验证和提交。见[操作说明](docs/TEAM_QUICKSTART.md#case-round)和[工程验证](docs/EXPERIMENTS.md#phase9)。
+
+- **交付署名复核，远端更正受阻**　12:44 复查时，[按 cuixw67 筛选的提交记录](https://github.com/pocket996/faceguard/commits?author=cuixw67) 已列出 `1b7fa84`，贡献者接口返回三人，仓库首页和贡献统计图仍显示两人。已备份原分支，在本地副本中更正下述三笔提交的作者与提交者，核对其余 18 笔提交、应用和模型均未改变。GitHub 因 `main` 禁止强制推送而拒绝两分支的原子更新（GH006）。远端主分支仍为 `1b7fa84`，交付分支仍为 `72932e1`，三笔旧提交仍署名 `pocket996`。
+
 - **桌面版交付署名更正**　[cuixw67](https://github.com/cuixw67) 负责本轮[功能交付 e095092](https://github.com/pocket996/faceguard/commit/e09509221a3f507cc071709082aeb6669589ca9d)、[验收记录 72932e1](https://github.com/pocket996/faceguard/commit/72932e121058d227538294290c0bbdf4ea254775)和[主分支合并 bafe27d](https://github.com/pocket996/faceguard/commit/bafe27dfa3c3d47dccd6f2a1fb7d065e769b6cdd)。这三笔提交误用了仓库所有者 `pocket996` 的署名。现通过新提交在首页和日志中更正，保留原始 Git 历史及其他贡献者记录。已核对本机仓库的作者和提交者身份，补充了协作时的署名检查方法。应用、模型与检测结果均未改动。
 
 - **主分支合入谛听桌面版**　从原主线 [e1d5d32](https://github.com/pocket996/faceguard/commit/e1d5d32c969c0cc7dac22a47e298af7ea2cc120d) 合入[已验收版本 72932e1](https://github.com/pocket996/faceguard/commit/72932e121058d227538294290c0bbdf4ea254775)。主分支现包含照片和视频批量预检、逐脸证据与风险时间轴、人工补查、分层报告、案例统计、历史对比、临时模式、备份恢复和 Windows 便携包构建。保留原首页三张截图，更新功能介绍、安装分支及文档入口。合并工作目录通过 243 项自动化测试，沿用交付分支全部 13 份模型及配套文件。未更换模型、训练或发布新版安装包。

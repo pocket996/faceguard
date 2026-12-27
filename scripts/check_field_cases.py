@@ -224,10 +224,19 @@ def exercise(window, controller, cases, report):
         search(case_code(key[2]), 1)
         check(item('casePage').property('currentId') == rows[key]['id'], 'editor_selection')
         check(item('caseStatus').property('key') == rows[key]['status'], 'editor_status')
+        check(library.preview.url.isEmpty(), 'private_until_expanded')
+        click('caseEvidenceToggle')
+        wait(lambda: item('caseEvidence').property('ready'), 'case_evidence')
+        check(library.preview.manual == (note.get('kind') == 'manual'), 'case_box_type')
+        if entry['result']['media_type'] == 'video':
+            check(library.preview.hint.startswith(f"视频帧 {entry['frame']} · "), 'case_frame')
+        if library.preview.box:
+            check(item('caseEvidenceBox').width() > 0, 'case_box_visible')
         click('caseOpen')
         wait(lambda: window.property('activePage') == 'review' and review.ready
              and item('reviewCanvas').property('ready'), 'reopen_media')
         check((controller._history_id, controller._batch_id, review.focusId) == key, 'review_selection')
+        check(library.preview.url.isEmpty(), 'case_preview_released')
         check(controller._result == entry['result'], 'original_result')
         check(review.currentNote['status'] == rows[key]['status']
               and review.currentNote['reason'] == note.get('reason', ''), 'review_status')

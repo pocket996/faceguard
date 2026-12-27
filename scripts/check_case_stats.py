@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.check_field_cases import visible
+from scripts.check_field_cases import visible, wait
 from faceguard.app import AppController, UI_DIRECTORY
 
 OUTPUT = ROOT / 'outputs/case-stats-tests'
@@ -44,7 +44,31 @@ def seed(history, root):
         history.set_reviews(record, batch, notes)
 
 
-def exercise(window, controller):
+def seed_round(history, root):
+    from PIL import Image, ImageDraw
+    path = root / '观察样片.png'
+    photo = Image.new('RGB', (600, 360), '#dee7dd')
+    draw = ImageDraw.Draw(photo)
+    for x in (100, 300, 500):
+        draw.ellipse((x-53, 110, x+53, 216), fill='#416853')
+        draw.arc((x-23, 142, x+23, 188), 20, 160, fill='#f9efc3', width=4)
+        for dx in (-18, 18):
+            draw.ellipse((x+dx-4, 147, x+dx+4, 155), fill='#f9efc3')
+    photo.save(path)
+    stat = path.stat()
+    record = history.add(path, 'image', 'PNG')
+    batch = history.set_result(record, dict(media_type='image', decision='no_face',
+        source_signature=dict(size=stat.st_size, mtime_ns=stat.st_mtime_ns)))
+    notes = [dict(id=str(i), kind='feedback', title=f'人脸 #{i+1} · 疑似误报', status='pending',
+                  opinion='疑似误报', task='generation', detail=-1, frame=-1,
+                  detected_bbox=[40 + 200*i, 103, 120, 120], case=dict(scene='合成样片'))
+             for i in range(3)]
+    notes[1].update(rect=dict(x=.4, y=.29, w=.2, h=.33), kind='manual')
+    history.set_reviews(record, batch, notes)
+    return path
+
+
+def exercise(window, controller, root):
     def items(name):
         return list(visible(window.contentItem(), name))
 
@@ -129,10 +153,81 @@ def exercise(window, controller):
     assert controller.localData.switchMode()
     assert library.total == 60 and not page.property('currentId')
 
+    # Exercise the production editor and shortcuts at the smallest supported window size.
+    path = seed_round(controller.history, root)
+    click('casesEntry')
+    click('caseSearch')
+    item('caseSearch').setProperty('text', '观察样片')
+    QTest.keyClick(window, Qt.Key_Return)
+    QTest.qWait(100)
+    keys = [r['id'] for r in library.rows]
+    assert len(keys) == 3 and library.preview.url.isEmpty()
+    click('caseRoundStart')
+    assert page.property('reviewing') and page.property('currentId') == keys[0]
+    assert not items('caseBlindStart') and not items('caseSearch')
+    click('caseEvidenceToggle')
+    wait(lambda: item('caseEvidence').property('ready'), 'detected_preview')
+    assert not library.preview.manual
+    snap('round-compact')
+    click('caseEvidenceZoom')
+    assert item('caseEvidence').property('zoomed')
+    item('caseStatus').setProperty('currentIndex', 1)
+    assert not item('caseSave').isEnabled() and not item('caseSkip').isEnabled()
+    item('caseReason').setProperty('text', '人工核对合成样片')
+    assert item('caseSave').isEnabled()
+    controller.trayRequested.emit('workspace')
+    QTest.qWait(100)
+    click('dialogCancel')
+    assert page.property('dirty') and window.property('activePage') == 'cases'
+    assert not window.close()
+    QTest.qWait(100)
+    click('dialogCancel')
+    assert page.property('dirty') and window.isVisible()
+    click('caseBack')
+    click('dialogCancel')
+    assert page.property('dirty') and page.property('currentId') == keys[0]
+    QTest.keyClick(window, Qt.Key_Return, Qt.ControlModifier)
+    wait(lambda: page.property('currentId') == keys[1], 'save_and_advance')
+    wait(lambda: item('caseEvidence').property('ready') and library.preview.manual, 'manual_preview')
+    assert not item('caseEvidence').property('zoomed') and not page.property('dirty')
+    assert library.roundInfo['verified'] == 1
+    window.resize(1380, 860)
+    snap('round')
+    path.write_bytes(b'new version')
+    click('caseSkip')
+    wait(lambda: not library.preview.loading, 'changed_source')
+    assert page.property('currentId') == keys[2] and library.preview.url.isEmpty()
+    assert items('caseEvidenceRetry') and '版本' in item('caseEvidenceMessage').property('text')
+    item('caseStatus').setProperty('currentIndex', 2)
+    click('caseSave')
+    assert not page.property('currentId') and items('caseRoundSummary')
+    assert library.roundInfo['skipped'] == 1 and library.roundInfo['insufficient'] == 1
+    snap('round-done')
+    click('caseRevisitSkipped')
+    assert page.property('currentId') == keys[1] and not library.roundInfo['skipped']
+    click('caseSkip')
+    click('caseBack')
+    assert item('caseSearch').property('text') == '观察样片' and not page.property('reviewing')
+    click('caseRoundStart')
+    assert page.property('currentId') == keys[1] and library.roundInfo['total'] == 1
+    item('caseReason').setProperty('text', '尚未保存的意见')
+    row = library.roundInfo['rows'][0]
+    record = controller.history.get(row['recordId'], row['batchId'])
+    record['reviews'][1]['reason'] = '来自另一窗口'
+    controller.history.set_reviews(row['recordId'], row['batchId'], record['reviews'])
+    click('caseSave')
+    assert not item('caseSave').isEnabled() and item('caseReason').property('text') == '尚未保存的意见'
+    click('caseReset')
+    click('dialogConfirm')
+    assert not page.property('dirty') and item('caseReason').property('text') == '来自另一窗口'
+    assert controller.localData.switchMode()
+    QTest.qWait(120)
+    assert not library.roundInfo['active'] and not page.property('currentId') and library.preview.url.isEmpty()
+
 
 def main():
     warnings = []
-    qInstallMessageHandler(lambda _, context, text: warnings.append(text) if 'Case' in text else None)
+    qInstallMessageHandler(lambda _, context, text: warnings.append(text) if 'Case' in text or 'Main.qml' in text else None)
     app = QApplication([])
     for font in ('msyh.ttc', 'msyhbd.ttc', 'simsun.ttc', 'arial.ttf'):
         path = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / font
@@ -154,7 +249,12 @@ def main():
             engine.load(QUrl.fromLocalFile(str(UI_DIRECTORY / 'Main.qml')))
             assert engine.rootObjects(), warnings
             controller.window = engine.rootObjects()[0]
-            exercise(controller.window, controller)
+            try:
+                exercise(controller.window, controller, root)
+            except Exception:
+                if warnings:
+                    print(warnings, file=sys.stderr)
+                raise
             assert not warnings, warnings
         finally:
             controller.shutdown()
@@ -163,7 +263,7 @@ def main():
             engine.deleteLater()
             QTest.qWait(200)
     app.quit()
-    print(json.dumps(dict(passed=True, synthetic=True, opinions=60, files=24, families=8)))
+    print(json.dumps(dict(passed=True, synthetic=True, opinions=60, files=24, families=8, round_opinions=3)))
 
 
 if __name__ == '__main__':

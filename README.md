@@ -36,7 +36,8 @@ FaceGuard 分别回答两个问题。一张脸是否由 AI 整体生成？是否
 | [批量预检与检测](docs/TEAM_QUICKSTART.md#batch) | 拖入照片和视频，按 `Ctrl+B` 打开队列，先检查画质，再按需暂停、继续或单项重试 |
 | 查看检测依据 | 点击照片人脸框或视频风险时间轴。按住看原图，切换 Grad-CAM 热力图，回放采样点前后的画面 |
 | [人工复核](docs/TEAM_QUICKSTART.md#manual-review) | 记录误报、漏报和定位问题。可补标漏脸、重新定位或补采视频区间，保留初次判分 |
-| [检测报告与案例](docs/TEAM_QUICKSTART.md#cases) | 在证据图谱里核对画质、判分和复核意见，预览 PDF 或导出 TXT。按 `Ctrl+K` 进入案例库，从统计图回查原批次 |
+| [检测报告与案例](docs/TEAM_QUICKSTART.md#cases) | 在证据图谱里核对画质、判分和复核意见，预览 PDF 或导出 TXT。按 `Ctrl+K` 从统计图回查原批次 |
+| [连续复核](docs/TEAM_QUICKSTART.md#case-round) | 按场景或问题筛出待核实的意见，就地查看原图、视频帧和人脸框。按 `Ctrl+Enter` 保存并进入下一条，结束时可回看跳过项 |
 | [整理本机数据](docs/TEAM_QUICKSTART.md#phase7) | 按 `Ctrl+H` 搜索、分类、收藏或对比两个检测批次。在设置里检查原件、重新关联、备份和恢复 |
 | 实时取景 | 从摄像头或本机视频预览人脸位置和五点，不录制、不新增历史，不作真假判定 |
 

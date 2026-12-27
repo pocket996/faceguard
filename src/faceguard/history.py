@@ -202,6 +202,20 @@ class HistoryStore:
                 note.pop('supplement', None)
                 yield entry, note
 
+    def case_source(self, identifier, batch_id, note_id):
+        """Fetch only this opinion's source and batch signature, never the latest by default."""
+        with self.connect() as database:
+            row = database.execute('''
+                SELECT r.file_path, json_extract(COALESCE(b.archived_json,r.result_json),
+                                                 '$.source_signature') AS signature
+                FROM review_notes n JOIN detection_batches b ON b.batch_id=n.batch_id
+                JOIN records r ON r.id=b.record_id
+                WHERE r.id=? AND b.batch_id=? AND n.id=?''',
+                (identifier, batch_id, note_id)).fetchone()
+        if row is None or not row['signature']:
+            raise ValueError('找不到原意见或文件版本。')
+        return row['file_path'], json.loads(row['signature'])
+
     def update_case(self, identifier, batch_id, previous, metadata, status, reason):
         """Patch one existing opinion atomically. Never reinsert a deleted entry."""
         with self.connect() as database:

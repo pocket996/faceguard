@@ -9,13 +9,20 @@ Item {
     signal backRequested()
     signal openRequested(string recordId, string batchId, string noteId)
     readonly property var library: controller.cases
-    readonly property var rows: library.rows
+    readonly property var roundInfo: library.roundInfo
+    readonly property bool reviewing: roundInfo.active
+    readonly property var rows: reviewing ? roundInfo.rows : library.rows
+    readonly property int pendingCount: rows.filter(r => r.status === "pending").length
+    readonly property string roundSummary: "已核实 " + roundInfo.verified + " 条，依据不足 " + roundInfo.insufficient
+        + " 条，保留待核实 " + roundInfo.pending + " 条，跳过 " + roundInfo.skipped + " 条。"
+        + (roundInfo.unavailable ? "另有 " + roundInfo.unavailable + " 条已移除或状态有变。" : "")
     readonly property var choices: library.options
     readonly property var editor: editorHost.item
     readonly property bool dirty: !!editor?.dirty
     readonly property bool blindActive: blind.visible
     property var selectedRow: null
     readonly property string currentId: selectedRow?.id || ""
+    readonly property bool stale: dirty && rows.find(row => row.id === currentId)?.revision !== selectedRow?.revision
     readonly property bool compact: height < 640
     readonly property int extraCount: [kind, stage, pool, permission].filter(f => !!f.key).length
     readonly property bool filtered: !!(query.text || status.key || task.key || issue.key || extraCount || sceneTag || family)
@@ -31,6 +38,7 @@ Item {
     onVisibleChanged: if (!visible && blind.visible) blind.close()
 
     function proceed(callback) {
+        if (discard.visible) return
         if (!page.dirty) { callback(); return }
         page.pending = callback
         discard.open()
@@ -43,6 +51,11 @@ Item {
     }
     function focusSearch() {
         if (!visible || blindActive || discard.visible) return
+        if (reviewing) {
+            noticeError = false
+            notice = "连续复核保留开始时的范围。结束本轮后可以重新搜索。"
+            return
+        }
         if (dirty) {
             noticeError = true
             notice = "请先保存或还原修改，再搜索案例。"
@@ -73,6 +86,16 @@ Item {
         updating = false
     }
     function reveal(noteId) {
+        if (reviewing) {
+            updating = true
+            library.refresh()
+            const match = rows.find(row => noteId ? row.noteId === noteId : row.id === currentId)
+            pick(match || rows[0])
+            noticeError = false
+            notice = noteId && !match ? "这条意见不在本轮剩余案例中，结束本轮后可查看。" : ""
+            updating = false
+            return
+        }
         resetFilters()
         updating = true
         library.refresh()
@@ -115,15 +138,36 @@ Item {
         }
         filter()
     }
-    function save(fields) {
-        const id = currentId
+    function startRound() {
         updating = true
-        const ok = library.save(id, fields)
+        if (library.startRound()) {
+            analyzing = false
+            pick(rows[0])
+        }
+        updating = false
+    }
+    function finishRound() {
+        updating = true
+        const summary = roundSummary
+        const key = currentId
+        library.endRound()
+        pick(rows.find(row => row.id === key) || rows[0])
+        noticeError = false
+        notice = summary
+        updating = false
+    }
+    function advance(fields) {
+        const id = currentId
+        const index = caseList.currentIndex
+        const skip = fields === null
+        updating = true
+        const ok = skip ? library.skipRound(id) : library.save(id, fields, selectedRow.revision)
         if (ok) {
             const row = rows.find(r => r.id === id)
-            pick(row || rows[0])
+            pick(row || rows[index] || rows[0])
             noticeError = false
-            notice = row ? "" : "已保存。原案例不再符合当前筛选条件。"
+            notice = reviewing ? (skip ? "已跳过，原意见未改动。" : library.message)
+                               : row ? "" : "已保存。原案例不再符合当前筛选条件。"
         }
         if (editor) {
             editor.feedback = ok ? (currentId === id ? "已保存修改" : "") : library.message
@@ -173,11 +217,12 @@ Item {
             Layout.fillWidth: true; spacing: 11
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 5
-                Text { text: "案例库"; color: "#294f42"; font.family: "SimSun"; font.pixelSize: 26; font.bold: true }
+                Text { text: page.reviewing ? "连续复核" : "案例库"; color: "#294f42"; font.family: "SimSun"; font.pixelSize: 26; font.bold: true }
                 Text {
                     objectName: "caseNotice"
                     Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
-                    text: page.notice || (page.analyzing ? "点图表筛选左侧案例，再点一条意见查看原批次。" :
+                    text: page.notice || (page.reviewing ? "只处理开始时筛出的待核实意见。可随时结束，已保存的修改会保留。" :
+                          page.analyzing ? "点图表筛选左侧案例，再点一条意见查看原批次。" :
                           "按人工复核意见整理问题，追溯到原检测批次和画面。")
                     color: page.notice && page.noticeError ? "#963d24" : "#536d60"; font.pixelSize: 13
                     ToolTip.visible: truncated && noteHover.hovered; ToolTip.text: text
@@ -185,7 +230,16 @@ Item {
                 }
             }
             AppButton {
+                objectName: "caseRoundStart"; visible: !page.reviewing
+                implicitHeight: 39; text: "连续复核  ·  " + page.pendingCount
+                enabled: page.pendingCount > 0 && !page.dirty && !controller.busy
+                ToolTip.visible: hovered; ToolTip.delay: 400
+                ToolTip.text: "逐条查看当前筛选中的待核实意见，保存或跳过后进入下一条。"
+                onClicked: page.startRound()
+            }
+            AppButton {
                 objectName: "caseStatsToggle"; implicitHeight: 39
+                visible: !page.reviewing
                 text: page.analyzing ? "查看明细" : "统计分析"
                 primary: page.analyzing; enabled: !page.dirty
                 onClicked: {
@@ -194,6 +248,7 @@ Item {
                 }
             }
             Item {
+                visible: !page.reviewing
                 implicitWidth: 135; implicitHeight: 39
                 readonly property string criteria: "仅含当前筛选中已获评测许可、填好来源与同源组且无分组冲突的独立评测候选。每份原件只看一次。"
                 AppButton {
@@ -209,14 +264,18 @@ Item {
             }
             AppButton {
                 objectName: "caseExport"; text: "导出筛选清单"; implicitHeight: 39
+                visible: !page.reviewing
                 enabled: page.rows.length > 0 && !page.dirty
                 ToolTip.visible: hovered; ToolTip.delay: 400
                 ToolTip.text: "导出当前筛选的 " + page.rows.length + " 条 CSV 记录，不导出照片和视频。"
                 onClicked: page.library.exportCsv()
             }
             AppButton {
-                objectName: "caseBack"; text: "返回"; implicitHeight: 39; primary: true
-                onClicked: page.proceed(function() { page.backRequested() })
+                objectName: "caseBack"; text: page.reviewing ? "返回案例库" : "返回"; implicitHeight: 39; primary: true
+                onClicked: page.proceed(function() {
+                    if (page.reviewing) page.finishRound()
+                    else page.backRequested()
+                })
             }
         }
         RowLayout {
@@ -228,6 +287,7 @@ Item {
                     anchors.fill: parent; anchors.margins: page.compact ? 14 : 17; spacing: page.compact ? 9 : 12
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 8; enabled: !page.dirty
+                        visible: !page.reviewing
                         RowLayout {
                             Layout.fillWidth: true; spacing: 7
                             TextField {
@@ -289,6 +349,7 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 9
+                        visible: !page.reviewing
                         Text {
                             objectName: "caseSubtotal"
                             text: page.filtered ? "筛出 " + page.rows.length + " / " + page.library.total + " 条" : "共 " + page.library.total + " 条"
@@ -296,7 +357,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true; elide: Text.ElideRight
-                            text: "待核实 " + page.rows.filter(r => r.status === "pending").length +
+                            text: "待核实 " + page.pendingCount +
                                   "  ·  已核实 " + page.rows.filter(r => r.status === "verified").length +
                                   "  ·  依据不足 " + page.rows.filter(r => r.status === "insufficient").length
                             color: "#657768"; font.pixelSize: 12
@@ -305,6 +366,32 @@ Item {
                             objectName: "caseClearFilters"; text: "清除筛选"; quiet: true
                             implicitWidth: 75; implicitHeight: 27; enabled: !page.dirty && page.filtered
                             onClicked: { page.clearCriteria(); page.filter() }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 10; visible: page.reviewing
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                objectName: "caseRoundRemaining"
+                                Layout.fillWidth: true; color: "#294d3f"; font.pixelSize: 16; font.bold: true
+                                text: "本轮剩余  " + page.rows.length + " / " + page.roundInfo.total
+                            }
+                            Text { text: "已跳过 " + page.roundInfo.skipped; color: "#886336"; font.pixelSize: 13 }
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: "#e2e8dd"
+                            Rectangle {
+                                height: parent.height; radius: 3; color: "#40785b"
+                                width: page.reviewing ? parent.width * (1 - page.rows.length / page.roundInfo.total) : 0
+                                Behavior on width { enabled: !controller.reducedMotion; NumberAnimation { duration: 150 } }
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true; color: "#526e5e"; font.pixelSize: 13; wrapMode: Text.Wrap
+                            text: "已核实 " + page.roundInfo.verified + "    依据不足 " + page.roundInfo.insufficient
+                                + "    保留待核实 " + page.roundInfo.pending
+                                + (page.roundInfo.unavailable ? "    已变更 " + page.roundInfo.unavailable : "")
                         }
                     }
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#dfe4d9" }
@@ -321,7 +408,7 @@ Item {
                         Text {
                             anchors.centerIn: parent; width: parent.width - 24
                             visible: !caseList.count; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                            text: page.library.total ? "没有匹配的案例，试试清除筛选。" : "暂无复核意见"
+                            text: page.reviewing ? "本轮清单已处理完毕" : page.library.total ? "没有匹配的案例，试试清除筛选。" : "暂无复核意见"
                             color: "#617769"; font.pixelSize: 14
                         }
                         delegate: ItemDelegate {
@@ -383,7 +470,14 @@ Item {
                 active: !!page.selectedRow; visible: active && !page.analyzing
                 Layout.fillWidth: true; Layout.fillHeight: true
                 sourceComponent: CaseEditor {
-                    onSaveRequested: fields => page.save(fields)
+                    reviewing: page.reviewing
+                    lastInRound: page.rows.length === 1
+                    stale: page.stale
+                    onSaveRequested: fields => page.advance(fields)
+                    onSkipRequested: page.advance(null)
+                    onReloadRequested: page.proceed(function() {
+                        page.pick(page.rows.find(r => r.id === page.currentId) || page.rows[0])
+                    })
                     onOriginRequested: page.proceed(function() {
                         const row = page.selectedRow
                         if (row) page.openRequested(row.recordId, row.batchId, row.noteId)
@@ -403,15 +497,28 @@ Item {
                     anchors.centerIn: parent; width: parent.width - 72; spacing: 15
                     Text {
                         width: parent.width; font.family: "SimSun"; font.pixelSize: 22; font.bold: true
-                        text: page.rows.length ? "选择一条复核意见" : page.library.total ? "没有符合条件的案例" : "从一条复核意见开始"
+                        text: page.reviewing ? "本轮复核结束" : page.rows.length ? "选择一条复核意见" : page.library.total ? "没有符合条件的案例" : "从一条复核意见开始"
                         horizontalAlignment: Text.AlignHCenter; color: "#2f5444"
                     }
                     Text {
                         width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.5
-                        text: page.rows.length ? "从左侧清单选取案例，或打开统计分析。" :
+                        objectName: "caseRoundSummary"
+                        text: page.reviewing ? page.roundSummary + "\n返回案例库后可再次筛选待核实意见。" :
+                              page.rows.length ? "从左侧清单选取案例，或打开统计分析。" :
                               page.library.total ? "换个关键词，或放宽左侧的筛选条件。" :
                               "检测后进入「人工复核」，选择人脸记录意见，或标出漏检位置。保存后就能在这里整理依据和来源。"
                         horizontalAlignment: Text.AlignHCenter; color: "#586e62"; font.pixelSize: 14
+                    }
+                    AppButton {
+                        objectName: "caseRevisitSkipped"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: page.reviewing && page.roundInfo.skipped > 0
+                        text: "再看跳过的意见"; primary: true
+                        onClicked: {
+                            page.updating = true
+                            if (page.library.revisitSkipped()) page.pick(page.rows[0])
+                            page.updating = false
+                        }
                     }
                 }
             }

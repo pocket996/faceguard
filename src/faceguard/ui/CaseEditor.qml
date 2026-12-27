@@ -10,15 +10,21 @@ Rectangle {
     property var record: null
     property string feedback: ""
     property bool error: false
+    property bool reviewing: false
+    property bool lastInRound: false
+    property bool stale: false
+    readonly property bool covered: !!Overlay.overlay?.visible
     readonly property var options: controller.cases.options
     readonly property bool compact: height < 600
     readonly property bool dirty: !!record && (issue.key !== record.issue || status.key !== record.status
         || stage.key !== record.stage || pool.key !== record.pool || source.text !== record.source
         || origin.text !== record.group || scene.text !== record.scene || reason.text !== record.reason
         || evaluation.checked !== record.allowEval || training.checked !== record.allowTrain)
-    readonly property string validation: reason.length > 500 ? "依据最多填写 500 字"
+    readonly property string validation: stale ? "意见已变更或移除，请重新载入" : reason.length > 500 ? "依据最多填写 500 字"
         : status.key === "verified" && !reason.text.trim() ? "请先填写核实依据" : ""
     signal saveRequested(var fields)
+    signal skipRequested()
+    signal reloadRequested()
     signal originRequested()
 
     function load(row) {
@@ -53,7 +59,12 @@ Rectangle {
             view.contentY = Math.min(view.contentHeight - view.height, y + field.height - view.height + 8)
     }
     onDirtyChanged: if (dirty) feedback = ""
-    Shortcut { enabled: editor.visible && editor.dirty; sequence: "Ctrl+S"; onActivated: editor.submit() }
+    Shortcut {
+        enabled: editor.visible && editor.dirty && !editor.covered
+        sequences: editor.reviewing ? ["Ctrl+S", "Ctrl+Return", "Ctrl+Enter"] : ["Ctrl+S"]
+        autoRepeat: false
+        onActivated: editor.submit()
+    }
 
     component Caption: Text {
         color: "#496555"; font.pixelSize: 13; font.bold: true
@@ -113,6 +124,11 @@ Rectangle {
                 id: form
                 width: scroll.availableWidth - 13
                 spacing: editor.compact ? 7 : 13
+                CaseEvidence {
+                    caseId: editor.record?.id || ""
+                    // Keep the evidence field accessible alongside the picture on a small display.
+                    maximumHeight: Math.max(128, scroll.availableHeight - reasonBox.height - (editor.compact ? 138 : 155))
+                }
                 GridLayout {
                     Layout.fillWidth: true; columns: 3; rowSpacing: 5; columnSpacing: 12
                     uniformCellWidths: true
@@ -202,11 +218,24 @@ Rectangle {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
                 font.pixelSize: 12; textFormat: Text.PlainText
                 color: (editor.feedback && editor.error) || editor.validation ? "#983d24" : "#4d675a"
-                text: editor.feedback || editor.validation || (editor.dirty ? "修改尚未保存" : "核实状态与依据同步到原复核记录。")
+                text: (editor.stale ? editor.validation : editor.feedback || editor.validation) || (editor.reviewing
+                    ? editor.dirty ? "Ctrl + Enter 保存" : "跳过不会更改记录"
+                    : editor.dirty ? "修改尚未保存" : "核实状态与依据同步到原复核记录。")
             }
-            AppButton { objectName: "caseReset"; text: "还原"; enabled: editor.dirty; implicitWidth: 65; implicitHeight: 36; quiet: true; onClicked: editor.load(editor.record) }
             AppButton {
-                objectName: "caseSave"; primary: true; text: "保存修改"; implicitHeight: 38; implicitWidth: 104
+                objectName: "caseReset"; enabled: editor.dirty
+                text: editor.stale ? "重新载入" : "还原"
+                implicitWidth: editor.stale ? 84 : 65; implicitHeight: 36; quiet: true
+                onClicked: editor.stale ? editor.reloadRequested() : editor.load(editor.record)
+            }
+            AppButton {
+                objectName: "caseSkip"; visible: editor.reviewing; enabled: !editor.dirty
+                text: "跳过"; implicitWidth: 72; implicitHeight: 38
+                onClicked: editor.skipRequested()
+            }
+            AppButton {
+                objectName: "caseSave"; primary: true; implicitHeight: 38; implicitWidth: editor.reviewing ? 128 : 104
+                text: !editor.reviewing ? "保存修改" : editor.lastInRound ? "保存并完成" : "保存并下一条"
                 enabled: editor.dirty && !editor.validation
                 onClicked: editor.submit()
             }
