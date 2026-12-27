@@ -27,7 +27,7 @@ FaceGuard 分别回答两个问题。一张脸是否由 AI 整体生成？是否
 
 ## 本次主分支更新
 
-2026 年 12 月 27 日，`main` 合入[桌面交付分支](https://github.com/pocket996/faceguard/tree/codex/faceguard-desktop-20261227)。本次把导入、检测、证据复核、报告和案例整理接入同一工作台，补充 Windows 便携包构建与验收。稳定模型、四个实验候选及配套清单随源码提供。详见[项目日志](LOG.md)和[验收记录](docs/EXPERIMENTS.md#phase8)。
+2026 年 12 月 27 日，[cuixw67](https://github.com/cuixw67) 负责本轮[桌面版交付](https://github.com/pocket996/faceguard/tree/codex/faceguard-desktop-20261227)、验收记录和主分支合并。此次更新将导入、检测、证据复核、报告和案例整理接入同一工作台，补充了 Windows 便携包构建与验收。稳定模型、四个实验候选及配套清单随源码提供。详见[项目日志](LOG.md)和[验收记录](docs/EXPERIMENTS.md#phase8)。
 
 ## 功能介绍
 

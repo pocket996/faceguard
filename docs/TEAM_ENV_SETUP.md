@@ -67,6 +67,21 @@ py -3.11 -m venv .venv
 
 后续所有命令都在项目根目录执行。根目录应能看到 `README.md`、`requirements.txt`、`scripts` 和刚创建的 `.venv`。
 
+### 参与开发前核对提交署名
+
+仅运行应用可跳过此步。首次贡献或切换账号时，从自己的 [GitHub 邮箱设置](https://github.com/settings/emails) 复制对应的 `noreply` 地址，替换下方两个占位值。以下设置仅对当前本机仓库生效。
+
+```powershell
+git config --local user.name "你的 GitHub 用户名"
+git config --local user.email "你的 GitHub noreply 邮箱"
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+```
+
+提交前核对最后两行的姓名与邮箱。多人共享工作目录时，切换登录账号后也要再次核对。修改配置只影响之后创建的提交，参见 [GitHub 提交邮箱说明](https://docs.github.com/zh/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)。
+
+### 已有本地仓库时更新远程地址
+
 已有旧名称的仓库时，不必重新下载：先关闭占用项目的程序，根据需要将本地文件夹改名，再在仓库中更新远程地址：
 
 ```powershell

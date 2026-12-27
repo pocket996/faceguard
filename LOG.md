@@ -8,6 +8,8 @@
 
 ## 2026-12-27
 
+- **桌面版交付署名更正**　[cuixw67](https://github.com/cuixw67) 负责本轮[功能交付 e095092](https://github.com/pocket996/faceguard/commit/e09509221a3f507cc071709082aeb6669589ca9d)、[验收记录 72932e1](https://github.com/pocket996/faceguard/commit/72932e121058d227538294290c0bbdf4ea254775)和[主分支合并 bafe27d](https://github.com/pocket996/faceguard/commit/bafe27dfa3c3d47dccd6f2a1fb7d065e769b6cdd)。这三笔提交误用了仓库所有者 `pocket996` 的署名。现通过新提交在首页和日志中更正，保留原始 Git 历史及其他贡献者记录。已核对本机仓库的作者和提交者身份，补充了协作时的署名检查方法。应用、模型与检测结果均未改动。
+
 - **主分支合入谛听桌面版**　从原主线 [e1d5d32](https://github.com/pocket996/faceguard/commit/e1d5d32c969c0cc7dac22a47e298af7ea2cc120d) 合入[已验收版本 72932e1](https://github.com/pocket996/faceguard/commit/72932e121058d227538294290c0bbdf4ea254775)。主分支现包含照片和视频批量预检、逐脸证据与风险时间轴、人工补查、分层报告、案例统计、历史对比、临时模式、备份恢复和 Windows 便携包构建。保留原首页三张截图，更新功能介绍、安装分支及文档入口。合并工作目录通过 243 项自动化测试，沿用交付分支全部 13 份模型及配套文件。未更换模型、训练或发布新版安装包。
 
   本次采用独立合并提交，第一父提交为原主线。需要撤销本次合入时，在已同步且干净的 `main` 上执行 `git revert -m 1 <本次合并提交号>`，核对结果后正常推送。请使用合并提交号，勿填上述两个父提交号。回退只影响仓库文件，本机检测历史和导出报告需单独保管。
