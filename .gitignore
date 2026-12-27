@@ -6,6 +6,8 @@ outputs/
 artifacts/
 # Private local history exports include media paths and review notes.
 *.fgbackup
+# The desktop's local evaluation list contains absolute paths and labels.
+*.fgmanifest.json
 *.sqlite3
 *.sqlite3-*
 .vscode/

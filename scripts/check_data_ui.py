@@ -196,6 +196,11 @@ def main():
             checks.extend(['cancel restore preserves database','restore refreshes cases and history','safety copy restores previous state'])
             win.resize(1380,860)
             click('dialogConfirm','settingsDialog')
+            # Native shortcuts need an active window after the settings overlay closes.
+            wait(lambda: not panel.property('visible') and win.property('navigationEnabled'))
+            if not win.isActive():
+                win.requestActivate()
+                wait(win.isActive)
             QTest.keyClick(win,Qt.Key_F1)
             wait(lambda:win.findChild(QObject,'guideDialog').property('visible'))
             click('guideShortcuts')

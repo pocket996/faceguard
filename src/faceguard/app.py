@@ -24,6 +24,7 @@ from faceguard.live_faces import LiveFaces
 from faceguard.photo_preview import PhotoPreview
 from faceguard.preflight import PreflightSession
 from faceguard.task_queue import TaskQueue
+from faceguard.regression import RegressionSession
 from faceguard.timeline import clip_range, video_timeline
 from faceguard.model_registry import resource_status, generation_profiles
 from faceguard.data_locations import resolve_data_path
@@ -75,6 +76,8 @@ class AppController(QObject):
         self._pause_requested = self._paused = self._closing = False
         self._queue = TaskQueue(self, PHOTOS, VIDEOS)
         self._queue.runningChanged.connect(self.changed)
+        self._regression = RegressionSession(self)
+        self._regression.runningChanged.connect(self.changed)
         self._queue_preview = ''
         self._source_signature = None
         self._progress, self._result = '', {}
@@ -120,7 +123,8 @@ class AppController(QObject):
     generationModelIndex = Property(int, lambda self: self._generation_model_index, notify=settingsChanged)
     generationModelLabel = Property(str, lambda self: self._generation_models[self._generation_model_index]['label'], notify=settingsChanged)
     generationModelNotice = Property(str, lambda self: self._generation_models[self._generation_model_index].get('notice', '此候选仍可能漏检陌生生成工具，请同时关注真实照片误报。'), notify=settingsChanged)
-    busy = Property(bool, lambda self: self._busy or self._queue.running, notify=changed)
+    busy = Property(bool, lambda self: self._busy or self._queue.running or self._regression.running, notify=changed)
+    regression = Property(QObject, lambda self: self._regression, constant=True)
     pauseRequested = Property(bool, lambda self: self._pause_requested, notify=changed)
     paused = Property(bool, lambda self: self._paused, notify=changed)
     canPause = Property(bool, lambda self: self._worker is not None and not self._cancelling and not self._result, notify=changed)
@@ -513,6 +517,7 @@ class AppController(QObject):
         if self._closing:
             return
         self._closing = True
+        self._regression.shutdown()
         self._queue.shutdown()
         self._preflight.shutdown()
         self._report.shutdown()
@@ -583,7 +588,8 @@ class AppController(QObject):
             self._error = '文件已打开，但历史记录写入失败。'
 
     def load_file(self, filename, record_history=True, *, queued=False):
-        if self._busy or (self._queue.running and not queued) or self._review.busy or self._report.busy or self._local_data.busy:
+        if (self._busy or self._regression.running or (self._queue.running and not queued)
+                or self._review.busy or self._report.busy or self._local_data.busy):
             self.showError('请等待检测完成或取消后再更换文件。')
             return False
         path = resolve_data_path(filename)
@@ -742,6 +748,7 @@ class AppController(QObject):
 
     def clear_workspace(self):
         self._queue.clear()
+        self._regression.clear()
         self._clear_media()
         self._report.reset()
         self._library.reset()

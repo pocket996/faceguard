@@ -109,6 +109,12 @@ Window {
     Connections {
         target: controller
         function onTrayRequested(action) {
+            if (regressionDialog.visible && action !== "quit") {
+                window.showNormal()
+                window.raise()
+                window.requestActivate()
+                return
+            }
             if (window.activePage === "cases") {
                 window.showNormal()
                 window.raise()
@@ -203,7 +209,17 @@ Window {
         }
     }
 
-    TaskQueueDialog { id: queueDialog }
+    TaskQueueDialog {
+        id: queueDialog
+        onRegressionRequested: {
+            close()
+            regressionDialog.open()
+        }
+    }
+    RegressionDialog {
+        id: regressionDialog
+        onAccepted: queueDialog.open()
+    }
     QualityDialog { id: qualityDialog }
     Connections {
         target: controller.taskQueue
@@ -370,7 +386,7 @@ Window {
                     width: guideScroll.availableWidth - 8; spacing: 12
                     GridLayout {
                         Layout.fillWidth: true; columns: 2; columnSpacing: 10; rowSpacing: 10; uniformCellWidths: true
-                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "01"; title: "导入与预检"; body: "照片自动标出人脸，视频抽查画质。多选文件或按 Ctrl+B 打开队列。实时取景只在本机定位人脸，不录制。" }
+                        InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "01"; title: "导入与预检"; body: "照片自动标出人脸，视频抽查画质。按 Ctrl+B 打开队列，可筛选检测或做双模型回归评测。实时取景不录制。" }
                         InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "02"; title: "检测与查看结果"; body: "照片检查生成与篡改，视频抽帧检查篡改。检测时可暂停或取消。完成后点工作台右下角查看详情。" }
                         InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "03"; title: "核对证据与报告"; body: "在报告中点“看依据”，核对原画面和判分。人工复核可对照原片、补标或补采。报告支持 PDF 和 TXT。" }
                         InfoCard { Layout.fillWidth: true; Layout.fillHeight: true; marker: "04"; title: "管理本机记录"; body: "Ctrl+H 打开历史，Ctrl+K 查看案例，Ctrl+F 搜索。导入前可在设置的“隐私与文件”中切换至临时模式。" }

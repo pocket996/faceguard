@@ -252,3 +252,84 @@ class QueueTests(unittest.TestCase):
         self.idle()
         self.assertEqual([r['state'] for r in self.queue.rows],['completed','pending'])
         self.assertEqual(self.ctrl.historyCount,1)
+
+    def test_filtered_start_snapshots_ids_and_preserves_queue_positions(self):
+        self.queue.add_files([self.photos[0], self.photos[0].with_suffix('.mp4'), *self.photos[1:]])
+        self.queue.setFilters('  .PnG ', '照片', 'pending')
+        self.assertEqual([r['position'] for r in self.queue.view['rows']], [1, 3, 4])
+        self.assertEqual(self.queue.view['pending'], 3)
+        self.queue.startFiltered()
+        self.queue.setFilters('', '', '')  # Closing the dialog must not broaden this run.
+        self.idle()
+        self.assertEqual(self.analyzer.attempts, [p.name for p in self.photos])
+        self.assertEqual(self.queue.processed, 3)
+        self.assertEqual(self.queue.view['counts'], {'all': 4, 'pending': 1, 'no_face': 3})
+        self.queue.setFilters('', '视频', 'no_face')
+        self.assertFalse(self.queue.view['rows'])
+        self.queue.startFiltered()
+        self.assertFalse(self.ctrl.busy)
+        self.assertEqual(self.queue.pending, 1)
+        self.queue.clear()
+        self.queue.add_files(self.photos)
+        self.assertEqual(len(self.queue.view['rows']), 3)
+
+    def test_failure_filter_only_requeues_visible_items(self):
+        self.analyzer.broken.update(p.name for p in self.photos[1:])
+        self.queue.add_files(self.photos)
+        self.queue.start()
+        self.idle()
+        self.assertEqual((self.queue.processed, self.queue.completed), (3, 1))
+        self.queue.setFilters(' 1.PNG', '照片', 'failed')
+        self.assertEqual(self.queue.view['retryable'], 1)
+        self.queue.retryFiltered()
+        self.assertFalse(self.queue.view['rows'])
+        self.assertEqual([r['state'] for r in self.queue.rows], ['completed', 'pending', 'failed'])
+        self.assertEqual(self.queue.processed, 2)
+
+    def test_running_cancelled_and_no_face_are_distinct(self):
+        self.queue.add_files(self.photos)
+        self.start_paused()
+        self.assertEqual(self.queue.processed, 0)
+        self.assertEqual(self.queue.view['counts']['running'], 1)
+        self.queue.stop()
+        self.idle()
+        self.queue.setFilters('', '', 'cancelled')
+        self.assertEqual(self.queue.view['retryable'], 1)
+        self.queue.runOne(self.queue.view['rows'][0]['id'])
+        self.idle()
+        self.assertFalse(self.queue.view['rows'])
+        self.queue.setFilters('', '', 'no_face')
+        row, = self.queue.view['rows']
+        self.assertEqual((row['state'], row['displayLabel']), ('completed', '未检出脸'))
+        self.assertFalse(row['attention'])
+        self.assertNotIn('clear', self.queue.view['counts'])
+
+    def test_mixed_results_include_partial_alerts_without_marking_unknown_clear(self):
+        queue = self.queue
+        queue.add_files([*self.photos, self.photos[0].with_suffix('.mp4')])
+        results = [
+            dict(media_type='image', faces=2, results={'generation': dict(
+                decision='multiple_face_results', face_results=[dict(decision='no_generation_detected'),
+                                                                 dict(decision='suspected_generation')])},
+                 errors={'manipulation': '失败'}),
+            dict(media_type='image', faces=1, results={'generation': dict(decision='no_generation_detected')}),
+            dict(media_type='image', faces=1, unanalysed_faces=1,
+                 results={'generation': dict(decision='no_generation_detected')}),
+            dict(media_type='video', sampled_frames=24, faces=3, face_frames=3,
+                 temporal_review=dict(decision='review_alerts'))]
+        with patch.object(self.ctrl, 'run_queued', return_value=True):
+            for row, result in zip(queue.rows, results):
+                queue.runOne(row['id'])
+                state = 'partial' if result.get('errors') else 'completed'
+                queue.resolve(state, result=result, batch='batch', record=row['id'])
+                queue.finished()
+                self.idle()
+        queue.setFilters('', '', 'attention')
+        self.assertEqual([r['position'] for r in queue.view['rows']], [1, 4])
+        self.assertEqual(queue.view['counts'], dict(all=4, partial=1, attention=2, clear=1, unknown=1))
+        self.assertEqual(queue.view['retryable'], 1)
+        self.assertIn('整脸生成', queue.view['rows'][0]['info'])
+        self.assertIn('面部篡改', queue.view['rows'][1]['info'])
+        queue.retryFiltered()
+        self.assertEqual([r['position'] for r in queue.view['rows']], [4])
+        self.assertFalse(queue.rows[0]['attention'])

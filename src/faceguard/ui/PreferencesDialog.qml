@@ -227,8 +227,8 @@ AppDialog {
         eyebrow: "隐私与文件"; standardButtons: Dialog.Ok | Dialog.Cancel
         confirmText: panel.vault.temporary ? "丢弃临时记录并退出" : "进入临时模式"
         contentItem: Hint {
-            text: panel.vault.temporary ? "本次临时历史、收藏、复核意见和队列将被清空，无法恢复。手动保存的文件不受影响。"
-                : "将关闭正在查看的文件并清空队列。本机历史保留，已导入的记录不会转入临时库。临时检测请在切换后重新导入。"
+            text: panel.vault.temporary ? "本次临时历史、收藏、复核意见、队列和回归评测将被清空，无法恢复。手动保存的文件不受影响。"
+                : "将关闭当前文件，清空队列和回归评测。本机历史保留，已导入的记录不会转入临时库。临时检测请在切换后重新导入。"
         }
         onAccepted: panel.vault.switchMode()
     }
@@ -236,7 +236,7 @@ AppDialog {
         id: clearPrompt; objectName: "clearWorkspacePrompt"; width: 460
         title: "清理当前工作区？"; eyebrow: "隐私与文件"; standardButtons: Dialog.Ok | Dialog.Cancel
         confirmText: "清理工作区"
-        contentItem: Hint { text: "将关闭当前文件，清空待检队列并清理本次预览缓存。已保存的记录、原始文件和导出文件均保留。" }
+        contentItem: Hint { text: "将关闭当前文件，清空队列、回归评测与本次预览缓存。已保存的记录、原始文件和导出文件均保留。" }
         onAccepted: panel.vault.clearView()
     }
     AppDialog {
@@ -255,7 +255,7 @@ AppDialog {
                       + " 个批次、" + (restore.source.reviews ?? 0) + " 条复核意见、" + (restore.source.favorites ?? 0) + " 条收藏。"
             }
             Hint {
-                text: "将替换本机现有的 " + (panel.tally.records ?? 0) + " 条导入及其全部批次和意见，同时关闭当前素材并清空队列。恢复前的副本保存在历史库目录。不会删除原件。"
+                text: "将替换本机现有的 " + (panel.tally.records ?? 0) + " 条导入及其全部批次和意见，同时关闭当前素材，清空队列和回归评测。恢复前的副本保存在历史库目录。不会删除原件。"
                 color: "#885327"
             }
         }
