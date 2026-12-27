@@ -8,6 +8,7 @@ Item {
     signal backRequested()
     signal fileOpened()
     signal reviewOpened()
+    signal casesRequested(var batches)
     readonly property var library: controller.library
     readonly property bool compact: width < 1150
     property string query: ""
@@ -158,7 +159,11 @@ Item {
                                     anchors.centerIn: parent; width: 19; height: 19; radius: 5
                                     color: pick.checked ? "#306151" : pick.enabled ? "#fcfbf7" : "#eeefe8"
                                     border.color: pick.activeFocus ? "#b08139" : pick.checked ? "#306151" : "#c1ccb8"
-                                    Text { anchors.centerIn: parent; text: pick.checked ? "✓" : ""; font.pixelSize: 14; color: "#ffffff" }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: pick.checked ? (page.library.selected[0] === entry.modelData.batch_id ? "甲" : "乙") : ""
+                                        font.pixelSize: 12; font.bold: true; color: "#ffffff"
+                                    }
                                 }
                             }
                             AppButton {
@@ -174,7 +179,17 @@ Item {
                                 }
                             }
                             ColumnLayout { Layout.fillWidth: true; spacing: 5
-                                Text { text: modelData.file_name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideMiddle; color: "#355349"; font.pixelSize: 14; font.bold: true }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 5
+                                    Text { text: entry.modelData.file_name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideMiddle; color: "#355349"; font.pixelSize: 14; font.bold: true }
+                                    AppButton {
+                                        objectName: "historyComparePrevious"
+                                        visible: !!entry.modelData.priorBatch && !page.library.selected.length
+                                        text: "对比上次"; quiet: true; implicitHeight: 28; implicitWidth: 68; padding: 2; font.pixelSize: 12
+                                        ToolTip.visible: hovered; ToolTip.text: "以同次导入的上一已完成批次为甲，当前批次为乙。"
+                                        onClicked: if (page.library.comparePrevious(entry.modelData.id, entry.modelData.batch_id)) comparison.open()
+                                    }
+                                }
                                 Text { text: (modelData.batch_no ? "第 " + modelData.batch_no + " 批 · " : "") + (modelData.kind === "image" ? "照片" : "视频") + " · " + (modelData.category || "未分类") + " · " + modelData.metadata; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; color: "#63766b"; font.pixelSize: 11 }
                             }
                             Text { text: modelData.display_time; Layout.preferredWidth: 158; color: "#536d60"; font.pixelSize: 12 }
@@ -254,7 +269,10 @@ Item {
             color: page.library.message || controller.errorText ? "#9c6335" : "#536d60"; font.pixelSize: 12
         }
     }
-    BatchComparison { id: comparison; library: page.library }
+    BatchComparison {
+        id: comparison; library: page.library
+        onCasesRequested: batches => page.casesRequested(batches)
+    }
     AppDialog {
         id: organize; objectName: "historyOrganizeDialog"
         property string recordId: ""

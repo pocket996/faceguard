@@ -68,7 +68,7 @@ def seed_round(history, root):
     return path
 
 
-def controls(window):
+def controls(window, output=OUTPUT):
     def items(name):
         return list(visible(window.contentItem(), name))
 
@@ -86,7 +86,7 @@ def controls(window):
 
     def snap(name):
         QTest.qWait(160)
-        assert window.grabWindow().save(str(OUTPUT / (name + '.png')))
+        assert window.grabWindow().save(str(output / (name + '.png')))
 
     return items, item, click, snap
 
@@ -232,7 +232,7 @@ def exercise(window, controller, root):
 
 def run_window(root, prepare, scenario):
     warnings = []
-    qInstallMessageHandler(lambda _, context, text: warnings.append(text) if 'Case' in text or 'Main.qml' in text else None)
+    qInstallMessageHandler(lambda _, context, text: warnings.append(text) if '.qml' in text else None)
     app = QApplication([])
     for font in ('msyh.ttc', 'msyhbd.ttc', 'simsun.ttc', 'arial.ttf'):
         path = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / font
@@ -248,7 +248,7 @@ def run_window(root, prepare, scenario):
     try:
         if prepare:
             prepare(controller.history, root)
-            controller.cases.refresh()
+            controller.historyChanged.emit()
         engine.rootContext().setContextProperty('controller', controller)
         engine.load(QUrl.fromLocalFile(str(UI_DIRECTORY / 'Main.qml')))
         assert engine.rootObjects(), warnings

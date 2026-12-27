@@ -36,11 +36,16 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true; spacing: 8
             Text {
-                text: chart.desk.filtered ? "筛选概览" : "案例概览"
+                text: chart.desk.matrix ? "问题交叉分析" : chart.desk.filtered ? "筛选概览" : "案例概览"
                 font.family: "SimSun"; font.pixelSize: 21; font.bold: true; color: "#294f42"
             }
             Item { Layout.fillWidth: true }
             Text { text: "仅统计复核意见，不代表模型准确率"; color: "#617567"; font.pixelSize: 12 }
+            AppButton {
+                objectName: "caseMatrixToggle"; text: chart.desk.matrix ? "查看分布" : "交叉分析"
+                implicitHeight: 34; implicitWidth: 92
+                onClicked: chart.desk.matrix = !chart.desk.matrix
+            }
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 0
@@ -121,7 +126,13 @@ Rectangle {
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: "#dfe4d9" }
+        Loader {
+            active: chart.desk.matrix; visible: active
+            Layout.fillHeight: true; Layout.fillWidth: true
+            sourceComponent: CaseMatrix { desk: chart.desk }
+        }
         RowLayout {
+            visible: !chart.desk.matrix
             Layout.fillWidth: true; spacing: 6
             Repeater {
                 model: chart.dimensions
@@ -138,6 +149,7 @@ Rectangle {
             }
         }
         RowLayout {
+            visible: !chart.desk.matrix
             Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 19; spacing: 8
             Text {
                 text: "按意见条数排列"; color: "#637469"; font.pixelSize: 12
@@ -154,6 +166,7 @@ Rectangle {
         }
         ListView {
             id: bars; objectName: "caseChart"
+            visible: !chart.desk.matrix
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 3; clip: true
             model: chart.buckets; boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -203,6 +216,7 @@ Rectangle {
             }
         }
         Text {
+            visible: !chart.desk.matrix
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: "#5e7465"; font.pixelSize: 12
             text: chart.hint + " 再点已选项可取消筛选。"
         }

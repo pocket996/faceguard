@@ -1,12 +1,16 @@
 """Batch browsing and comparison using saved results only. Never opens original media."""
 from datetime import datetime
 import json
+from math import isfinite
 import os
+from pathlib import Path
 import re
 import sqlite3
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtWidgets import QFileDialog
 
+from .batch_diff import batch_diff, video_counts_match
 from .cases import redact_paths
 from .report_model import build_document, build_evidence
 
@@ -59,10 +63,63 @@ def _models(result):
     return hashes, '  ·  '.join(labels)
 
 
+def _display_face(face):
+    # detail_records expects a crop and formats both numbers. The report layer
+    # suppresses non-finite readings. Never substitute a numeric score or a box.
+    changes = {}
+    if 'bbox' not in face:
+        changes['bbox'] = None
+    for key in ('score', 'threshold'):
+        if type(face.get(key)) not in (int, float) or not isfinite(face[key]):
+            changes[key] = float('nan')
+    if not isinstance(face.get('decision'), str):
+        changes['decision'] = '未记录判定'
+    return dict(face, **changes) if changes else face
+
+
+def _display_result(result):
+    """Adapt old records for the existing report reader, leaving the diff input untouched."""
+    if result.get('media_type') != 'video':
+        def branch(item):
+            return dict(item, face_results=[_display_face(f) for f in item.get('face_results', [])],
+                        decision=item.get('decision') or '')
+
+        if 'results' in result:
+            return dict(result, results={key: branch(item) for key, item in result['results'].items()})
+        return branch(result)
+    display = dict(result)
+    # Earlier video baselines stored the whole-clip score at the top level.
+    if 'legacy_baseline' not in result and result.get('decision') in (
+            'no_face', 'suspected_manipulation', 'no_manipulation_detected'):
+        display['legacy_baseline'] = {k: result.get(k) for k in ('decision', 'score', 'threshold')}
+    observations = result.get('observations', [])
+    # An observation's list index is never a frame number.
+    if not isinstance(observations, list) or any(
+            not isinstance(s, dict) or type(s.get('frame_index')) is not int
+            or s['frame_index'] < 0 or not isinstance(s.get('faces'), list) for s in observations):
+        observations = []
+    display['observations'] = [dict(s, faces=[_display_face(f) for f in s['faces']]) for s in observations]
+    if observations and len(observations) == result.get('sampled_frames', len(observations)):
+        display['sampled_frames'] = len(observations)
+        if 'face_frames' not in result and 'no_face_frames' not in result:
+            display['face_frames'] = sum(bool(s['faces']) for s in observations)
+    return display
+
+
 def _side(row, result):
+    result = _display_result(result)
     doc, _ = build_document(result, row['batch_id'])
+    incomplete = doc['media'] == '视频' and result['observations'] and not video_counts_match(result)
+    if incomplete:
+        doc['coverage'] = '视频汇总计数与逐帧记录不一致'
+    elif doc['media'] == '视频' and 'face_frames' not in result and 'no_face_frames' not in result:
+        total = result.get('sampled_frames')
+        doc['coverage'] = (f'采样 {total} 帧' if total is not None else '采样帧数未记录') + '，含脸帧数未记录'
     points = []
-    for point in build_evidence(result, doc):
+    evidence = build_evidence(result, doc)
+    for point in evidence:
+        if incomplete and point['tone'] == 'empty':
+            point = dict(point, title='人脸记录不完整', condition='无法确认该帧是否有人脸', tone='muted')
         label = point['label'] + ' · ' + point['title']
         if point['tone'] == 'alert':
             label += ' · 需复核'
@@ -70,22 +127,26 @@ def _side(row, result):
         points.append(dict(label=label, tone=point['tone'], condition=point['condition'],
                            quality=redact_paths(point['quality']), context=point['context'], scores=scores))
     stamp = datetime.fromisoformat(row['batch_time']).strftime('%Y-%m-%d %H:%M:%S')
-    return dict(fileName=_name(row), batch=doc['batch'], number=row['batch_no'], time=stamp,
+    side = dict(fileName=_name(row), batch=doc['batch'], number=row['batch_no'], time=stamp,
                 media=doc['media'], coverage=doc['coverage'], conclusions=doc['conclusions'],
                 notes=len(row['reviews']), points=points)
+    return side, evidence
 
 
 def compare_batches(left, right):
-    """Do not pair faces, equate matching file names or derive a score delta."""
+    """Compare recorded positions only when path, version and media agree."""
     if not left or not right or left['batch_id'] == right['batch_id'] or any(
             not r['batch_id'] or r['batch_status'] != 'completed' for r in (left, right)):
         raise ValueError('请选择两个不同的已完成批次。')
     a, b = (json.loads(row['result_json']) for row in (left, right))
     if not a or not b:
         raise ValueError('批次结果不完整。')
-    path_a, path_b = (os.path.normcase(os.path.normpath(row['file_path'])) for row in (left, right))
+    path_a, path_b = (os.path.normcase(os.path.normpath(row.get('file_path') or '')) for row in (left, right))
     first, second = (result.get('source_signature') or {} for result in (a, b))
-    if path_a != path_b:
+    comparable = False
+    if any(not p.strip() or p == '.' for p in (path_a, path_b)):
+        origin = '缺少原片路径记录'
+    elif path_a != path_b:
         origin = '原片路径不同，请分别解读'
     elif not all(isinstance(signature, dict) and type(signature.get(k)) is int
                  for signature in (first, second) for k in ('size', 'mtime_ns')):
@@ -94,10 +155,14 @@ def compare_batches(left, right):
         origin = '同一路径，原片版本记录不同'
     else:
         origin = '同一路径，记录的大小和修改时间一致'
-    sides = [_side(left, a), _side(right, b)]
+        comparable = True
+    side_a, points_a = _side(left, a)
+    side_b, points_b = _side(right, b)
+    sides = [side_a, side_b]
     hashes = []
     for side, result in zip(sides, (a, b)):
         versions, side['models'] = _models(result)
+        side['modelIds'] = versions
         hashes.append(versions)
     if sides[0]['media'] != sides[1]['media']:
         model = '媒体类型不同，检测项和阈值不能直接比较'
@@ -109,7 +174,13 @@ def compare_batches(left, right):
         model = '模型版本记录不足，无法确认是否一致'
     else:
         model = '对应分类模型一致，阈值以各批次为准'
-    return dict(origin=origin, model=model, sides=sides)
+    reason = '' if comparable else origin
+    media = a.get('media_type')
+    if (media not in ('image', 'video') or b.get('media_type') != media
+            or any(r.get('kind', media) != media for r in (left, right))):
+        reason = '媒体类型不同或缺少类型记录，无法对齐。'
+    diff = batch_diff((a, b), (points_a, points_b), sides, reason)
+    return dict(origin=origin, model=model, sides=sides, diff=diff)
 
 
 class LibrarySession(QObject):
@@ -161,6 +232,13 @@ class LibrarySession(QObject):
             self._say()
         try:
             self._rows = [_project(row) for row in store.list()]
+            # A shortcut may reach a batch hidden by a filter but never a separate
+            # import with a similar filename. Skip interrupted and partial runs.
+            previous = {}
+            for row in sorted(self._rows, key=lambda row: row['batch_no']):
+                if row['comparable']:
+                    row['priorBatch'] = previous.get(row['id'], '')
+                    previous[row['id']] = row['batch_id']
         except (sqlite3.Error, OSError, ValueError):
             self._rows = []
             self._say('无法读取本地历史，请检查数据库。')
@@ -232,12 +310,55 @@ class LibrarySession(QObject):
 
     @Slot(result=bool)
     def compare(self):
-        self.clearComparison()
         if len(self._selected) != 2:
+            self.clearComparison()
             return self._say('请勾选两个已完成的批次。')
         try:
             self._comparison = compare_batches(*(self._app.history.get(*pair) for pair in self._selected))
         except (ValueError, KeyError, AttributeError, TypeError, IndexError, sqlite3.Error, OSError):
+            self.clearComparison()
             return self._say('无法读取这两个批次的结果。请检查记录是否完整。')
         self.comparisonChanged.emit()
         return self._say()
+
+    @Slot(result=bool)
+    def swapComparison(self):
+        if len(self._selected) == 2:
+            self._selected.reverse()
+            self.selectionChanged.emit()
+        return self.compare()
+
+    @Slot(str, str, result=bool)
+    def comparePrevious(self, identifier, batch):
+        prior = next((row.get('priorBatch') for row in self._rows
+                      if (row['id'], row['batch_id']) == (identifier, batch)), None)
+        if not prior:
+            return self._say('找不到此前已完成的批次。')
+        self._selected = [(identifier, prior), (identifier, batch)]
+        self.selectionChanged.emit()
+        return self.compare()
+
+    @Slot(result=str)
+    def exportComparison(self):
+        from .diff_export import export_diff
+
+        data = self._comparison
+        if not data.get('diff', {}).get('available'):
+            return '这两个批次缺少可对齐的位置。'
+        name, _ = QFileDialog.getSaveFileName(None, '导出全部对比项', '谛听-批次对比.txt', 'TXT 文档 (*.txt)')
+        if not name:
+            return '已取消导出。'
+        path = Path(name)
+        try:
+            if not path.suffix:
+                path = path.with_suffix('.txt')
+                if path.exists():
+                    return '补全后缀后文件已存在，请另取一个名称。'
+            if path.suffix.lower() != '.txt':
+                return '请使用 .txt 后缀。'
+            if self._comparison is not data:
+                return '对比批次已变化，请重新选择。'
+            export_diff(path, data)
+        except (OSError, ValueError, RuntimeError):
+            return '导出失败，请检查保存位置、可用空间和批次内容。'
+        return f"已导出全部 {len(data['diff']['rows'])} 项，不含文件名、路径或手写意见。"

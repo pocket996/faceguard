@@ -8,13 +8,23 @@ AppDialog {
     objectName: "batchComparison"
     required property var library
     readonly property var dataMap: library.comparison
+    readonly property var diff: dataMap.diff || ({})
+    readonly property int notes: (dataMap.sides || []).reduce((count, side) => count + side.notes, 0)
+    property bool comparing: false
+    signal showPoints(int left, int right)
+    signal casesRequested(var batches)
     property bool compact: height < 750
     width: Math.min(parent ? parent.width - 56 : 1040, 1110)
     height: Math.min(parent ? parent.height - 42 : 700, 848)
     title: "批次结果对比"
     eyebrow: "历史对比  /  仅使用已保存的记录"
     confirmText: "关闭对比"
-    footerNote: "两侧独立选择人脸，不按编号推断身份。短线表示阈值，模型分并非概率。画质提示不参与判定。"
+    footerNote: comparing ? "以甲为基准。新增与消失指模型提示的变化，不能作为误报、漏报或模型优劣的依据。"
+                          : "两侧独立选择人脸，不按编号推断身份。短线表示阈值，模型分并非概率。画质提示不参与判定。"
+    onAboutToShow: {
+        comparing = !!diff.available
+        differences.reset()
+    }
     onClosed: library.clearComparison()
     onDataMapChanged: if (visible && !dataMap.sides) close()
 
@@ -29,11 +39,56 @@ AppDialog {
 
     contentItem: ColumnLayout {
         spacing: 10
-        Description {
-            text: (dialog.dataMap.origin || "") + "  ·  " + (dialog.dataMap.model || "")
-            color: "#7a5625"; font.pixelSize: 13
+        RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            AppButton {
+                objectName: "comparisonDiff"; text: "差异清单"; implicitHeight: 35
+                enabled: !!dialog.diff.available; primary: dialog.comparing
+                onClicked: dialog.comparing = true
+            }
+            AppButton {
+                objectName: "comparisonDual"; text: "双栏对照"; implicitHeight: 35
+                primary: !dialog.comparing
+                onClicked: dialog.comparing = false
+            }
+            Description {
+                Layout.leftMargin: 8
+                text: (dialog.diff.reason || dialog.dataMap.origin || "") + "  ·  " + (dialog.dataMap.model || "")
+                color: "#755528"; font.pixelSize: 12
+            }
+            AppButton {
+                objectName: "comparisonSwap"; text: "对调甲乙"; implicitHeight: 35; quiet: true
+                onClicked: {
+                    if (dialog.library.swapComparison()) {
+                        differences.reset()
+                        dialog.comparing = !!dialog.diff.available
+                    }
+                }
+            }
+            AppButton {
+                objectName: "comparisonCases"; implicitHeight: 35
+                text: "查看案例  ·  " + dialog.notes
+                enabled: dialog.notes > 0 && !controller.busy && !controller.localData.busy
+                onClicked: {
+                    const batches = Array.from(dialog.library.selected)
+                    dialog.close()
+                    dialog.casesRequested(batches)
+                }
+            }
+        }
+        BatchDifferences {
+            id: differences
+            visible: dialog.comparing
+            Layout.fillWidth: true; Layout.fillHeight: true; Layout.bottomMargin: 8
+            dataMap: dialog.dataMap
+            onExportRequested: differences.feedback = dialog.library.exportComparison()
+            onInspect: function(left, right) {
+                dialog.comparing = false
+                dialog.showPoints(left, right)
+            }
         }
         RowLayout {
+            visible: !dialog.comparing
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.bottomMargin: 12; spacing: 12
             Repeater {
                 model: dialog.dataMap.sides || []
@@ -43,8 +98,16 @@ AppDialog {
                     required property int index
                     readonly property var points: modelData.points
                     readonly property var current: points[position.currentIndex] || {}
+                    Connections {
+                        target: dialog
+                        function onShowPoints(left, right) {
+                            position.currentIndex = card.index === 0 ? left : right
+                            scroll.contentY = 0
+                        }
+                    }
                     readonly property int following: {
-                        for (let i = 1; i < points.length; ++i) {
+                        const stop = points.length + (position.currentIndex < 0 ? 1 : 0)
+                        for (let i = 1; i < stop; ++i) {
                             const n = (position.currentIndex + i) % points.length
                             if (points[n].tone === "alert") return n
                         }
@@ -94,12 +157,12 @@ AppDialog {
                                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 3; implicitHeight: 1; color: "#d8decf" }
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    AppComboBox {
+                                    CaseChoice {
                                         id: position; objectName: "comparisonPosition"
                                         Layout.fillWidth: true; Layout.preferredHeight: 36
-                                        model: card.points; textRole: "label"
-                                        popup.y: mapToItem(null, 0, 0).y + height + popup.height + 12 >
-                                                 (Window.window ? Window.window.height : 720) ? -popup.height - 5 : height + 5
+                                        entries: card.points
+                                        displayText: currentIndex < 0 ? "此侧无对应位置" : currentText
+                                        enabled: count > 0
                                     }
                                     AppButton {
                                         objectName: "comparisonNextAlert"
@@ -107,6 +170,9 @@ AppDialog {
                                         text: "下一处提示"; visible: card.following >= 0
                                         onClicked: position.currentIndex = card.following
                                     }
+                                }
+                                Description {
+                                    text: position.currentIndex < 0 ? "本项在该批次缺少可对照的位置。可从上方独立选择其他记录。" : ""
                                 }
                                 Description { text: card.current.condition || "" }
                                 Description { text: card.current.quality || ""; color: "#865d24" }

@@ -226,6 +226,12 @@ Window {
         onBackRequested: window.showPage("workspace")
         onFileOpened: window.showPage("workspace")
         onReviewOpened: window.showPage("review")
+        onCasesRequested: function(batches) {
+            if (window.working || controller.busy) return
+            window.caseOrigin = "history"
+            window.showPage("cases")
+            casePage.revealBatches(batches)
+        }
     }
     ResultPage {
         id: resultsPage

@@ -27,8 +27,13 @@ Item {
     readonly property bool stale: dirty && rows.find(row => row.id === currentId)?.revision !== selectedRow?.revision
     readonly property bool compact: height < 640
     readonly property int extraCount: [kind, stage, pool, permission].filter(f => !!f.key).length
-    readonly property bool filtered: !!(query.text || status.key || task.key || issue.key || extraCount || sceneTag || family)
+    readonly property bool filtered: !!(query.text || status.key || task.key || issue.key || extraCount || sceneTag || family || problem || batchScope)
     property bool analyzing: false
+    property bool matrix: false
+    property string matrixAxis: "sceneTag"
+    property string matrixUnit: "notes"
+    property var problem: null
+    property var batchScope: null
     property var sceneTag: null
     property var family: null
     property bool more: false
@@ -87,6 +92,9 @@ Item {
         for (const picker of [status, issue, task, kind, stage, pool, permission]) picker.currentIndex = 0
         sceneTag = null
         family = null
+        problem = null
+        batchScope = null
+        if (matrixAxis === "batch") matrixAxis = "sceneTag"
         more = false
     }
     // Called after changing the history store. Discard stale delegates and form values.
@@ -99,11 +107,27 @@ Item {
         if (blind.visible) blind.close()
         pick(null)
         analyzing = false
+        matrix = false
+        matrixAxis = "sceneTag"
+        matrixUnit = "notes"
         clearCriteria()
         library.resetView()
         notice = ""
         noticeError = false
         updating = false
+    }
+    function revealBatches(batches) {
+        // The durable round stays available through Continue. Its scope is independent.
+        const previous = reviewing
+        resetFilters()
+        library.refresh()
+        batchScope = { ids: batches, label: "对比的两批" }
+        filter()
+        analyzing = true
+        matrix = true
+        matrixAxis = "batch"
+        notice = previous ? "原复核进度已保留，可点「继续复核」返回原清单。" :
+            "仅看甲、乙两批。点数字筛选，点左侧意见查看详情。"
     }
     function reveal(noteId) {
         if (reviewing) {
@@ -136,20 +160,49 @@ Item {
         notice = ""
         library.setFilters({query: query.text, status: status.key, issue: issue.key, task: task.key,
             kind: kind.key, stage: stage.key, pool: pool.key, permission: permission.key,
-            sceneTag: sceneTag?.key || "", family: family?.key || ""})
+            sceneTag: sceneTag?.key || "", family: family?.key || "",
+            problem: problem?.key || "", batchIds: batchScope?.selected ? [batchScope.selected] : batchScope?.ids || []})
         pick(rows.find(row => row.id === currentId) || rows[0])
         updating = false
     }
     function selectedKey(dimension) {
         if (dimension === "sceneTag") return sceneTag?.key || ""
         if (dimension === "family") return family?.key || ""
+        if (dimension === "problem") return problem?.key || ""
+        if (dimension === "batch") return batchScope?.selected || ""
         return ({status: status, task: task, issue: issue, kind: kind})[dimension]?.key || ""
+    }
+    function selectBatch(key) {
+        const ids = batchScope.ids
+        batchScope = { ids: ids, selected: key, label: !key ? "对比的两批" : key === ids[0] ? "仅甲批次" : "仅乙批次" }
+    }
+    function drillCell(axis, group, column) {
+        if (updating || dirty) return
+        const sameGroup = group.key && selectedKey(axis) === group.key
+        const sameColumn = column && problem?.key === column.key
+        const clear = (!group.key || sameGroup) && (!column || sameColumn)
+        if (group.key) {
+            if (axis === "task") task.choose(clear ? "" : group.key)
+            else if (axis === "batch") selectBatch(clear ? "" : group.key)
+            else sceneTag = clear ? null : {key: group.key, label: group.label}
+        }
+        if (column) problem = clear ? null : {key: column.key, label: column.label}
+        filter()
+        caseList.positionViewAtBeginning()
     }
     function drill(dimension, key, label) {
         if (updating || dirty) return
         const next = selectedKey(dimension) === key ? "" : key
         if (dimension === "sceneTag") sceneTag = next ? {key: next, label: label} : null
         else if (dimension === "family") family = next ? {key: next, label: label} : null
+        else if (dimension === "problem") problem = null
+        else if (dimension === "batchScope") {
+            if (batchScope.selected) selectBatch("")
+            else {
+                batchScope = null
+                if (matrixAxis === "batch") matrixAxis = "sceneTag"
+            }
+        }
         else {
             const picker = ({status: status, task: task, issue: issue, kind: kind})[dimension]
             if (!picker) return
@@ -408,14 +461,14 @@ Item {
                             CaseChoice { id: permission; objectName: "caseFilterPermission"; allLabel: "全部许可"; entries: page.choices.permission; onActivated: page.filter() }
                         }
                         RowLayout {
-                            visible: !!(page.sceneTag || page.family)
+                            visible: !!(page.sceneTag || page.family || page.problem || page.batchScope)
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
-                                model: ["sceneTag", "family"]
+                                model: ["batchScope", "sceneTag", "family", "problem"]
                                 delegate: Button {
                                     id: chip
                                     required property string modelData
-                                    readonly property var choice: modelData === "sceneTag" ? page.sceneTag : page.family
+                                    readonly property var choice: page[modelData]
                                     objectName: "caseChip_" + modelData
                                     visible: !!choice; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 30
                                     onClicked: page.drill(modelData, "", "")
@@ -428,6 +481,8 @@ Item {
                                         }
                                         Text { text: "×"; font.pixelSize: 17; color: "#335e4c" }
                                     }
+                                    ToolTip.visible: hovered && !!choice
+                                    ToolTip.text: "移除筛选  " + (choice?.label || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
                                 }
                             }
                         }
@@ -540,7 +595,9 @@ Item {
                                 }
                                 Text {
                                     Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
-                                    text: entry.modelData.code + "   ·   " + entry.modelData.stageLabel + "   ·   "
+                                    text: (page.batchScope?.ids.includes(entry.modelData.batchId)
+                                              ? (entry.modelData.batchId === page.batchScope.ids[0] ? "甲   ·   " : "乙   ·   ") : "")
+                                        + entry.modelData.code + "   ·   " + entry.modelData.stageLabel + "   ·   "
                                         + (entry.modelData.scene || entry.modelData.source || entry.modelData.time)
                                     color: "#627465"; font.pixelSize: 11
                                 }

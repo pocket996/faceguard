@@ -136,6 +136,9 @@ def main():
         assert len(c.library.selected) == 2
         capture('favorites')
         click('historyCompare')
+        assert c.library.comparison['diff']['available']
+        capture('ambiguous-positions')
+        click('comparisonDual')
         assert len(list(items('comparisonSide'))) == 2
         click('comparisonNextAlert')
         assert next(items('comparisonPosition')).property('currentIndex') == 1

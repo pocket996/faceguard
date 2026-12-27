@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QIODevice, QSaveFile
 from PySide6.QtWidgets import QFileDialog
 
 from . import round_progress
+from .case_analysis import batch_scope, build_analysis, problem_key
 from .case_preview import CasePreview
 from .data_locations import resolve_data_path
 from .round_export import RoundExport
@@ -177,6 +178,10 @@ def _statistics(rows, origins, families, tags, codes):
 
 def _matches(row, filters):
     for key, value in filters.items():
+        if key == 'batchIds':
+            if value is None or (value and row['batchId'] not in value):
+                return False
+            continue
         if not value:
             continue
         if key in ('sceneTag', 'family'):
@@ -185,6 +190,9 @@ def _matches(row, filters):
             text = ' '.join(row[k] for k in ('code', 'fileName', 'title', 'scene', 'source',
                                              'group', 'reason', 'taskLabel', 'issueLabel', 'opinion'))
             if value.strip().casefold() not in text.casefold():
+                return False
+        elif key == 'problem':
+            if problem_key(row['issue']) != value:
                 return False
         elif key == 'permission':
             if not {'eval': row['allowEval'], 'train': row['allowTrain'],
@@ -241,7 +249,7 @@ class CaseLibrary(QObject):
         self._all, self._notes, self._filters, self._rows = {}, {}, {}, []
         self._families, self._eligible, self._queue = {}, [], []
         self._origins, self._tags, self._codes = {}, {}, {}
-        self._stats = None
+        self._stats = self._analysis = None
         self._round = self._checkpoint = None
         self._read_error = ''
         self._export = RoundExport(self)
@@ -275,6 +283,13 @@ class CaseLibrary(QObject):
         if self._stats is None:
             self._stats = _statistics(self._rows, self._origins, self._families, self._tags, self._codes)
         return self._stats
+
+    @Property('QVariantMap', notify=changed)
+    def analysis(self):
+        if self._analysis is None:
+            self._analysis = build_analysis(self._rows, self._origins, self._families, self._tags,
+                                            self._filters.get('sceneTag'), self._filters.get('batchIds') or ())
+        return self._analysis
 
     def _tell(self, message, error=True):
         self._message, self._error = message, error
@@ -328,7 +343,7 @@ class CaseLibrary(QObject):
         return not error
 
     def _filter(self):
-        self._stats = None
+        self._stats = self._analysis = None
         tag, group = self._filters.get('sceneTag'), self._filters.get('family')
         self._rows = [row for key, row in self._all.items()
                       if (not tag or tag in self._tags[key])
@@ -349,7 +364,10 @@ class CaseLibrary(QObject):
 
     @Slot('QVariantMap')
     def setFilters(self, filters):
-        self._filters = {k: v for k, v in filters.items() if k in LABELS or k in ('query', 'sceneTag', 'family')}
+        self._filters = {k: v for k, v in filters.items()
+                         if k in LABELS or k in ('query', 'sceneTag', 'family', 'problem', 'batchIds')}
+        if 'batchIds' in self._filters:
+            self._filters['batchIds'] = batch_scope(self._filters['batchIds'])
         self._filter()
 
     @Slot()

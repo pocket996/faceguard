@@ -27,7 +27,7 @@ FaceGuard 分别回答两个问题。一张脸是否由 AI 整体生成？是否
 
 ## 本次主分支更新
 
-2026 年 12 月 27 日，[cuixw67](https://github.com/cuixw67) 在[桌面版交付](https://github.com/pocket996/faceguard/tree/codex/faceguard-desktop-20261227)和主分支合并后，完善了连续复核。现在可逐条核对原画面，重启后接着处理，从本轮报告里的问题分类直接定位未处理的案例。稳定模型、四个实验候选及配套清单随源码提供。详见[项目日志](LOG.md)和[验收记录](docs/EXPERIMENTS.md#phase10)。
+2026 年 12 月 27 日，[cuixw67](https://github.com/cuixw67) 在[桌面版交付](https://github.com/pocket996/faceguard/tree/codex/faceguard-desktop-20261227)和主分支合并后，完善了连续复核、批次对比和案例分析。重测后可逐项查看哪些位置新增或不再提示，区分定位变化和视频采样差异，再打开两批的复核意见，按场景和任务找出要核对的案例。稳定模型、四个实验候选及配套清单随源码提供。详见[项目日志](LOG.md)和[验收记录](docs/EXPERIMENTS.md#phase11)。
 
 ## 功能介绍
 
@@ -38,7 +38,9 @@ FaceGuard 分别回答两个问题。一张脸是否由 AI 整体生成？是否
 | [人工复核](docs/TEAM_QUICKSTART.md#manual-review) | 记录误报、漏报和定位问题。可补标漏脸、重新定位或补采视频区间，保留初次判分 |
 | [检测报告与案例](docs/TEAM_QUICKSTART.md#cases) | 在证据图谱里核对画质、判分和复核意见，预览 PDF 或导出 TXT。按 `Ctrl+K` 从统计图回查原批次 |
 | [连续复核](docs/TEAM_QUICKSTART.md#case-round) | 按场景或问题筛出待核实的意见，核对原图、视频帧和人脸框。按 `Ctrl+Enter` 保存并进入下一条。可暂停、继续、回看跳过项，结束前可导出本轮 PDF 或 TXT 报告 |
-| [整理本机数据](docs/TEAM_QUICKSTART.md#phase7) | 按 `Ctrl+H` 搜索、分类、收藏或对比两个检测批次。在设置里检查原件、重新关联、备份和恢复 |
+| [检测结果对比](docs/TEAM_QUICKSTART.md#batch-diff) | 按 `Ctrl+H`，点「对比上次」或勾选两批。按变化筛选，点一行定位双栏对照，导出全部 TXT |
+| [案例交叉分析](docs/TEAM_QUICKSTART.md#case-analysis) | 按 `Ctrl+K` 进入「统计分析 → 交叉分析」，按场景、任务查看疑似误报、漏报与定位问题。也可从对比页限定两批，分别查看甲、乙的意见 |
+| [整理本机数据](docs/TEAM_QUICKSTART.md#phase7) | 在历史中搜索、分类或收藏。在设置里检查原件、重新关联、备份和恢复 |
 | 实时取景 | 从摄像头或本机视频预览人脸位置和五点，不录制、不新增历史，不作真假判定 |
 
 ### 工作台、设置与隐私

@@ -133,6 +133,31 @@ class HistoryLibraryTests(unittest.TestCase):
         self.assertEqual(self.library.selected, [self.a])
         self.assertFalse(self.library.comparison)
 
+    def test_compare_previous_uses_same_import_in_order_despite_filters_and_partial_runs(self):
+        self.store.set_result(self.record, photo(), 'partial', new_batch=True)
+        sibling = self.store.add(self.root / 'private' / 'A.JPG', 'image', 'JPG')
+        unrelated = self.store.set_result(sibling, photo('c'))
+        current = self.store.set_result(self.record, photo('d'), new_batch=True)
+        self.app.historyChanged.emit()
+        self.library.setFilters(dict(query=current))
+        self.assertEqual(len(self.library.rows), 1)
+        self.assertEqual(self.library.rows[0]['priorBatch'], self.b)
+        self.assertFalse(self.library.comparePrevious(sibling, unrelated))
+        self.assertTrue(self.library.comparePrevious(self.record, current))
+        self.assertEqual(self.library.selected, [self.b, current])
+        self.assertEqual([s['number'] for s in self.library.comparison['sides']], [2, 4])
+
+    def test_cancelled_export_and_suffix_completion_preserve_existing_files(self):
+        self.assertTrue(self.library.comparePrevious(self.record, self.b))
+        target = self.root / 'private.txt'
+        target.write_bytes(b'original')
+        for name, message in [('', '取消'), (str(target.with_suffix('')), '已存在'),
+                              (str(target.with_suffix('.pdf')), '后缀')]:
+            with patch('faceguard.library.QFileDialog.getSaveFileName', return_value=(name, '')):
+                self.assertIn(message, self.library.exportComparison())
+        self.assertEqual(target.read_bytes(), b'original')
+        self.assertFalse(target.with_suffix('.pdf').exists())
+
     def test_pending_partial_and_cancelled_retest_do_not_displace_saved_completion(self):
         other = self.store.add(self.root / 'other.mp4', 'video', 'MP4')
         self.assertFalse(self.library.toggleBatch(other, ''))
